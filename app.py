@@ -461,9 +461,99 @@ def _si(v):
     except:
         return None
 
-def read_system(sheet, sys_label, src=None, with_rows=False):
+# ── 數字或算式輸入（v3.9）：功率、年運轉時數可以打 8*23*12 這種算式，結果存數字、算式另外保存 ──
+EXPR_FIELDS = {"消耗功率算式": "消耗功率(kW)", "運轉時數算式": "運轉時數(hr/年)"}
+_EXPR_TRANS = str.maketrans({"＊": "*", "×": "*", "x": "*", "X": "*", "÷": "/", "／": "/", "＋": "+", "－": "-", "−": "-",
+                             "（": "(", "）": ")", "．": ".", "０": "0", "１": "1", "２": "2", "３": "3", "４": "4",
+                             "５": "5", "６": "6", "７": "7", "８": "8", "９": "9", "＝": "="})
+
+def _norm_expr(s):
+    """算式正規化：全形轉半形、× ÷ 轉 * /、去掉空白與開頭的 =、千分位逗號"""
+    t = str(s or "").translate(_EXPR_TRANS)
+    t = re.sub(r"\s+", "", t).lstrip("=")
+    t = re.sub(r"(?<=\d),(?=\d{3}(\D|$))", "", t)
+    return t
+
+def _is_const_expr(t):
+    return bool(t) and re.fullmatch(r"[0-9.+\-*/()]+", t) is not None
+
+def parse_num_expr(s):
+    """解析使用者輸入的數字或算式（只接受數字與 + - * / 括號，不執行任何程式）。
+    回傳 (數值, 算式或 None, 錯誤或 None)：純數字時算式為 None；空白回傳 (None, None, None)。"""
+    import ast as _ast
+    t = _norm_expr(s)
+    if t == "":
+        return None, None, None
+    if not _is_const_expr(t):
+        return None, None, "只能輸入數字和 + − × ÷ 括號，例如 8*23*12"
+    try:
+        node = _ast.parse(t, mode="eval").body
+        def ev(n):
+            if isinstance(n, _ast.Constant) and isinstance(n.value, (int, float)):
+                return float(n.value)
+            if isinstance(n, _ast.UnaryOp) and isinstance(n.op, (_ast.UAdd, _ast.USub)):
+                v = ev(n.operand)
+                return -v if isinstance(n.op, _ast.USub) else v
+            if isinstance(n, _ast.BinOp) and isinstance(n.op, (_ast.Add, _ast.Sub, _ast.Mult, _ast.Div)):
+                a, b = ev(n.left), ev(n.right)
+                if isinstance(n.op, _ast.Add): return a + b
+                if isinstance(n.op, _ast.Sub): return a - b
+                if isinstance(n.op, _ast.Mult): return a * b
+                return a / b
+            raise ValueError
+        v = ev(node)
+    except ZeroDivisionError:
+        return None, None, "算式裡有除以 0"
+    except Exception:
+        return None, None, "算式格式不正確，例如 8*23*12"
+    if v != v or v in (float("inf"), float("-inf")):
+        return None, None, "算式結果不是有效數字"
+    if v < 0:
+        return None, None, "結果不能是負數"
+    v = round(v, 6)
+    plain = re.fullmatch(r"\d+(\.\d+)?", t) is not None
+    return v, (None if plain else t), None
+
+def _expr_display(rec, field):
+    """編輯表單初值：有算式顯示算式，否則顯示數字（整數不帶 .0）"""
+    ek = next((k for k, v in EXPR_FIELDS.items() if v == field), None)
+    if ek and rec.get(ek):
+        return str(rec[ek])
+    v = _sf(rec.get(field))
+    if v is None:
+        return ""
+    return f"{v:g}" if abs(v) < 1e15 else str(v)
+
+def _xl_const_formulas(src, sheet, cells):
+    """讀出指定工作表裡「純數字算式」公式（例如 =6*23*12、=5*0.745），回傳 {(列號1起, 欄號0起): 算式（不含 =）}。
+    cells：要看的欄號集合。引用其他儲存格的公式（=H4*I4）不算。讀不到就回傳 {}。"""
+    try:
+        import openpyxl as _opx
+        if isinstance(src, (bytes, bytearray)):
+            src = BytesIO(src)
+        elif hasattr(src, "seek"):
+            src.seek(0)
+        wb = _opx.load_workbook(src, read_only=True, data_only=False)
+        if sheet not in wb.sheetnames:
+            return {}
+        out = {}
+        mx = max(cells) + 1
+        for r_i, row in enumerate(wb[sheet].iter_rows(max_col=mx, values_only=True), start=1):
+            for c in cells:
+                v = row[c] if c < len(row) else None
+                if isinstance(v, str) and v.startswith("="):
+                    t = _norm_expr(v)
+                    if _is_const_expr(t) and re.search(r"[+\-*/]", t):
+                        out[(r_i, c)] = t
+        wb.close()
+        return out
+    except Exception:
+        return {}
+
+def read_system(sheet, sys_label, src=None, with_rows=False, raw=None):
     """src：要讀的 Excel（路徑、BytesIO 或 pd.ExcelFile）；不給就讀伺服器上的 EXCEL_FILE。
-    with_rows=True 時每筆另帶 "_xl_row"（Excel 列號，從 1 起算），給「合併回 Excel」寫回原儲存格用。"""
+    with_rows=True 時每筆另帶 "_xl_row"（Excel 列號，從 1 起算），給「合併回 Excel」寫回原儲存格用。
+    raw：原始檔（bytes 或路徑）；給了就一併讀出功率、運轉時數儲存格裡的純數字算式（v3.9）。"""
     try:
         df = pd.read_excel(src if src is not None else EXCEL_FILE, sheet_name=sheet, header=None)
     except Exception as e:
@@ -499,6 +589,7 @@ def read_system(sheet, sys_label, src=None, with_rows=False):
     xl_pri_c     = 30 + off   # 優先改善評分（總分）
     xl_pri_tag_c = 31 + off   # 優先改善項目鑑別（I／-）
 
+    _exprs = _xl_const_formulas(raw, sheet, {kw_c, hrs_c}) if raw is not None else {}
     skip = {
         '', 'nan', '設備名稱', '設備總耗電量', 'A級設備耗電量',
         'A', 'I', '設備總耗能量', 'A級設備耗能量'
@@ -559,6 +650,9 @@ def read_system(sheet, sys_label, src=None, with_rows=False):
         })
         if with_rows:
             recs[-1]["_xl_row"] = int(i) + 1
+        if _exprs:
+            recs[-1]["消耗功率算式"] = _exprs.get((int(i) + 1, kw_c))
+            recs[-1]["運轉時數算式"] = _exprs.get((int(i) + 1, hrs_c))
     return recs
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1269,7 +1363,7 @@ def _sync_sigs(records):
     from collections import Counter
     fields = ("系統別", "設備名稱", "設備編號", "設備型式", "設備部門", "所在棟別", "所在樓層", "消耗功率(kW)", "設備數量",
               "負載率", "運轉時數(hr/年)", "設備年份", "使用年數", "自評重大性", "設備管理者", "外包商承攬商", "相關變數",
-              "能效改善頻率", "改善執行難易度")
+              "能效改善頻率", "改善執行難易度", "消耗功率算式", "運轉時數算式")
     def _n(v):
         if v is None or v == "":
             return ""
@@ -1491,6 +1585,7 @@ def push_equipment_to_supabase(records, force=False, progress=None):
                 "criticality": _sf(rec.get("自評重大性")), "manager": rec.get("設備管理者"),
                 "contractor": rec.get("外包商承攬商"), "related_vars": rec.get("相關變數"),
                 "improve_freq": _sf(rec.get("能效改善頻率")), "improve_difficulty": _sf(rec.get("改善執行難易度")),
+                "power_expr": rec.get("消耗功率算式") or None, "hours_expr": rec.get("運轉時數算式") or None,
                 **paths,
             })
 
@@ -1502,6 +1597,14 @@ def push_equipment_to_supabase(records, force=False, progress=None):
             no_improve_cols = True
             for _r in rows:
                 _r.pop("improve_freq", None); _r.pop("improve_difficulty", None)
+        # v3.9：功率／運轉時數算式兩欄（power_expr、hours_expr）同樣先檢查，雲端還沒有就略過這兩欄
+        no_expr_cols = False
+        try:
+            sb.table("equipment").select("power_expr,hours_expr").limit(1).execute()
+        except Exception:
+            no_expr_cols = True
+            for _r in rows:
+                _r.pop("power_expr", None); _r.pop("hours_expr", None)
 
         _prog("寫入資料表", 0, 1)
         inserted_ids = []
@@ -1533,6 +1636,9 @@ def push_equipment_to_supabase(records, force=False, progress=None):
         if failures:
             photo_sum += f"、失敗 {len(failures)} 張"
         msg = f"已上傳 {len(rows)} 筆設備資料到 Supabase；照片：{photo_sum}"
+        if no_expr_cols and any(r_.get("消耗功率算式") or r_.get("運轉時數算式") for r_ in records):
+            msg += ("\n\n⚠️ 雲端 equipment 資料表還沒有 power_expr、hours_expr 兩欄，功率／運轉時數的「算式」這次沒有存到雲端"
+                    "（數值已存）。請到 Supabase 的 SQL Editor 執行新增欄位的 SQL 後，再上傳一次。")
         if no_improve_cols:
             msg += ("\n\n⚠️ 雲端 equipment 資料表還沒有 improve_freq、improve_difficulty 兩欄，"
                     "「能效改善頻率」「改善執行難易度」這次沒有存到雲端。請到 Supabase 的 SQL Editor 執行新增欄位的 SQL 後，再上傳一次。")
@@ -1588,6 +1694,7 @@ def pull_equipment_from_supabase():
                 "設備管理者": row.get("manager"), "外包商承攬商": row.get("contractor"),
                 "相關變數": row.get("related_vars"),
                 "能效改善頻率": row.get("improve_freq"), "改善執行難易度": row.get("improve_difficulty"),
+                "消耗功率算式": row.get("power_expr"), "運轉時數算式": row.get("hours_expr"),
                 "外觀照片": None, "銘牌照片": None, "銘牌照片2": None,
             })
             for field, col in photo_cols:
@@ -2320,6 +2427,8 @@ def _xml_esc(t):
 
 def _xl_cell_xml(ref, value, style=None):
     sa = f' s="{style}"' if style is not None else ""
+    if isinstance(value, dict):                      # v3.9：{"f": "8*23*12"} → 公式儲存格（不放快取值，開啟時重算）
+        return f'<c r="{ref}"{sa}><f>{_xml_esc(value["f"])}</f></c>'
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         v = int(value) if float(value).is_integer() else value
         return f'<c r="{ref}"{sa}><v>{v}</v></c>'
@@ -2332,6 +2441,24 @@ def _xl_set_cells(xml, writes):
     by_row = {}
     for r, c, v in writes:
         by_row.setdefault(r, []).append((c, v))
+    # v3.9：要改的儲存格若屬於「共用公式」（Excel 把同一欄一樣的公式存成一組，只有第一格有內容），
+    # 而且是純數字算式（例如 =6*23*12），先把整組拆成各自獨立的公式，再改其中一格，其他格的公式不受影響
+    _sis = set()
+    for r, c, _v in writes:
+        cm_ = re.search(r'<c\b[^>]*\br="%s%d"[^>]*>\s*<f\b([^>]*)' % (_xl_col(c), r), xml)
+        if cm_ and 't="shared"' in cm_.group(1):
+            sm_ = re.search(r'\bsi="(\d+)"', cm_.group(1))
+            if sm_:
+                _sis.add(sm_.group(1))
+    for si in _sis:
+        pat = r'<f\b(?=[^>]*\bt="shared")(?=[^>]*\bsi="%s")[^>]*?(?:/>|>[^<]*</f>)' % si
+        master = next((m_ for m_ in re.finditer(pat, xml) if not m_.group(0).endswith("/>")), None)
+        if not master:
+            continue
+        ftxt = re.sub(r"^<f\b[^>]*>|</f>$", "", master.group(0))
+        if not _is_const_expr(_norm_expr(_html.unescape(ftxt))):
+            continue
+        xml = re.sub(pat, f"<f>{ftxt}</f>", xml)
     for r, cells in by_row.items():
         m = re.search(r'<row\b[^>]*\br="%d"[^>]*?(?:/>|>.*?</row>)' % r, xml, re.S)
         if not m:
@@ -2346,8 +2473,9 @@ def _xl_set_cells(xml, writes):
             cm = re.search(r'<c\b[^>]*\br="%s"[^>]*?(?:/>|>.*?</c>)' % ref, row_xml, re.S)
             if cm:
                 old = cm.group(0)
-                if "<f" in old:
-                    status[(r, c)] = "formula"
+                fm_ = re.search(r"<f\b[^>]*?(?:/>|>(.*?)</f>)", old, re.S)
+                if fm_ and not (fm_.group(1) and _is_const_expr(_norm_expr(_html.unescape(fm_.group(1))))):
+                    status[(r, c)] = "formula"    # 引用其他儲存格的公式（年耗電量、使用年數、評分…）一律不動
                     continue
                 sm = re.search(r'\bs="(\d+)"', old[:old.find(">") + 1])
                 row_xml = row_xml[:cm.start()] + _xl_cell_xml(ref, v, sm.group(1) if sm else None) + row_xml[cm.end():]
@@ -2370,7 +2498,9 @@ def _xl_log_sheet_xml(rows, widths):
     cols = "".join(f'<col min="{i + 1}" max="{i + 1}" width="{w}" customWidth="1"/>' for i, w in enumerate(widths))
     body = []
     for ri, row in enumerate(rows, start=1):
-        cells = "".join(_xl_cell_xml(f"{_xl_col(ci)}{ri}", v) for ci, v in enumerate(row) if v not in (None, ""))
+        cells = "".join(_xl_cell_xml(f"{_xl_col(ci)}{ri}",
+                                     {"f": v["f"].replace("{r}", str(ri))} if isinstance(v, dict) else v)
+                        for ci, v in enumerate(row) if not (v is None or (isinstance(v, str) and v == "")))
         body.append(f'<row r="{ri}">{cells}</row>')
     return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n'
             '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
@@ -2396,7 +2526,7 @@ def seu_build_plan(raw, db):
     xl = []
     for sys_name, sh in SYSTEM_SHEETS.items():
         if sh in xls.sheet_names:
-            for r_ in read_system(sh, sys_name, xls, with_rows=True):
+            for r_ in read_system(sh, sys_name, xls, with_rows=True, raw=raw):
                 r_["_xl_sheet"] = sh
                 xl.append(r_)
     items, n_same, web_only, _fills, _pairs, match = compare_excel_with_db(xl, db, with_match=True)
@@ -2408,7 +2538,18 @@ def seu_build_plan(raw, db):
         w = db[i]
         cmap = seu_col_map("照明" in x["_xl_sheet"])
         writes = []
+        _vf2ef = {v: k for k, v in EXPR_FIELDS.items()}
         for f in SEU_WRITE_FIELDS:
+            if f in _vf2ef:
+                # v3.9：功率／運轉時數。網頁有算式 → 寫成公式（和 Excel 原本算式相同就不動）；
+                # 網頁是純數字 → 數值不同才寫數字（數值相同時保留 Excel 原本的算式）
+                ef = _vf2ef[f]
+                wex = _norm_expr(w.get(ef)) if w.get(ef) else ""
+                xex = _norm_expr(x.get(ef)) if x.get(ef) else ""
+                if wex and _is_const_expr(wex):
+                    if wex != xex:
+                        writes.append((f, cmap[f], ("=" + xex) if xex else _mnorm(x.get(f)), {"f": wex}))
+                    continue
             wv, ev = _mnorm(w.get(f)), _mnorm(x.get(f))
             if wv == "" or wv == ev or (f in SEU_NUM_FIELDS and wv == "0" and ev != ""):
                 continue                       # 網頁空白（數值欄的 0 多半是沒填）不清掉 Excel；相同不動
@@ -2440,7 +2581,8 @@ def seu_build_xlsx(raw, plan, picked_idx, base_name):
         d = plan["devices"][k]
         for f, c, ov, nv in d["writes"]:
             sheet_writes.setdefault(d["sheet"], []).append((d["row"], c, nv))
-            meta[(d["sheet"], d["row"], c)] = (d["sys"], d["name"], d["code"], f, ov, nv)
+            meta[(d["sheet"], d["row"], c)] = (d["sys"], d["name"], d["code"], f, ov,
+                                               ("=" + nv["f"]) if isinstance(nv, dict) else nv)
     changed, done, skipped = {}, [], []
     for sh, writes in sheet_writes.items():
         p_ = paths.get(sh)
@@ -2459,11 +2601,15 @@ def seu_build_xlsx(raw, plan, picked_idx, base_name):
     rows = [[f"網頁更新紀錄（{now} 由 ISO 50001 SEU 管理系統產生）"], [f"底稿：{base_name}"], [],
             ["① 網頁新增設備（原始評估表沒有，請視需要自行複製到表4）"],
             ["系統", "設備名稱", "設備編號", "設備型式", "部門", "棟別", "樓層", "消耗功率(kW)", "數量", "負載率",
-             "運轉時數(hr/年)", "設備年份", "自評重大性", "能效改善頻率", "改善執行難易度", "設備管理者", "外包商承攬商", "相關變數"]]
+             "運轉時數(hr/年)", "年耗電量(kWh)", "設備年份", "自評重大性", "能效改善頻率", "改善執行難易度", "設備管理者", "外包商承攬商", "相關變數"]]
+    def _num_or_f(rec, vf, ef):             # v3.9：有算式就寫成公式
+        ex = _norm_expr(rec.get(ef)) if rec.get(ef) else ""
+        return {"f": ex} if _is_const_expr(ex) else _sf(rec.get(vf))
     for n_ in plan["new"]:
         rows.append([n_.get("系統別"), " ".join(str(n_.get("設備名稱") or "").split()), n_.get("設備編號"), n_.get("設備型式"),
-                     n_.get("設備部門"), n_.get("所在棟別"), n_.get("所在樓層"), _sf(n_.get("消耗功率(kW)")), _sf(n_.get("設備數量")),
-                     _sf(n_.get("負載率")), _sf(n_.get("運轉時數(hr/年)")), _sf(n_.get("設備年份")), _sf(n_.get("自評重大性")),
+                     n_.get("設備部門"), n_.get("所在棟別"), n_.get("所在樓層"), _num_or_f(n_, "消耗功率(kW)", "消耗功率算式"),
+                     _sf(n_.get("設備數量")), _sf(n_.get("負載率")), _num_or_f(n_, "運轉時數(hr/年)", "運轉時數算式"),
+                     {"f": "H{r}*I{r}*J{r}*K{r}"}, _sf(n_.get("設備年份")), _sf(n_.get("自評重大性")),
                      _sf(n_.get("能效改善頻率")), _sf(n_.get("改善執行難易度")), n_.get("設備管理者"), n_.get("外包商承攬商"), n_.get("相關變數")])
     if not plan["new"]:
         rows.append(["（無）"])
@@ -2472,7 +2618,7 @@ def seu_build_xlsx(raw, plan, picked_idx, base_name):
     if skipped:
         rows += [[], ["③ 未寫入（公式欄由 Excel 自動計算）"], ["系統", "設備名稱", "設備編號", "欄位", "原本（Excel）", "網頁數值", "原因"]]
         rows += [list(x) for x in skipped]
-    log_xml = _xl_log_sheet_xml(rows, [10, 22, 16, 22, 14, 14, 18, 12, 8, 8, 12, 10, 10, 10, 12, 12, 14, 14])
+    log_xml = _xl_log_sheet_xml(rows, [10, 22, 16, 22, 14, 14, 18, 12, 8, 8, 12, 14, 10, 10, 10, 12, 12, 14, 14])
     # workbook.xml／rels／Content_Types：加入新工作表；開啟時重新計算
     wb = zin.read("xl/workbook.xml").decode("utf-8")
     rels = zin.read("xl/_rels/workbook.xml.rels").decode("utf-8")
@@ -2501,11 +2647,20 @@ def seu_build_xlsx(raw, plan, picked_idx, base_name):
                                             f'relationships/worksheet" Target="worksheets/sheet{sn}.xml"/></Relationships>', 1)
     ct = ct.replace("</Types>", f'<Override PartName="/{sheet_part}" ContentType="application/vnd.openxmlformats-officedocument.'
                                 f'spreadsheetml.worksheet+xml"/></Types>', 1)
+    # v3.9：有公式儲存格被改成數值或新公式時，calcChain.xml（Excel 的計算順序快取）會過期，開檔時可能跳出修復提示；
+    # 直接移除，Excel 開啟時會自動重建（不影響任何資料與公式）
+    drop = set()
+    if "xl/calcChain.xml" in zin.namelist():
+        drop.add("xl/calcChain.xml")
+        rels = re.sub(r'<Relationship\b[^>]*\bTarget="calcChain\.xml"[^>]*/>', "", rels)
+        ct = re.sub(r'<Override\b[^>]*\bPartName="/xl/calcChain\.xml"[^>]*/>', "", ct)
     changed.update({"xl/workbook.xml": wb.encode("utf-8"), "xl/_rels/workbook.xml.rels": rels.encode("utf-8"),
                     "[Content_Types].xml": ct.encode("utf-8")})
     out = BytesIO()
     with zipfile.ZipFile(out, "w") as zout:
         for info in zin.infolist():
+            if info.filename in drop:
+                continue
             data = changed.get(info.filename)
             zout.writestr(info, data if data is not None else zin.read(info.filename))
         zout.writestr(zipfile.ZipInfo(sheet_part, date_time=datetime.now().timetuple()[:6]), log_xml.encode("utf-8"),
@@ -2532,6 +2687,19 @@ def seu_verify_xlsx(raw, new_bytes, done_cells):
             errs.append(f"{p} XML 格式錯誤：{e}")
     if len([p for p in mod if p not in zo.namelist()]) != 1:
         errs.append("新增工作表數量不正確")
+    removed = [p for p in zo.namelist() if p not in zn.namelist()]
+    if any(p != "xl/calcChain.xml" for p in removed):
+        errs.append("有不應刪除的檔案內容：" + "、".join(p for p in removed if p != "xl/calcChain.xml"))
+    # v3.9：寫成公式的儲存格（沒有快取值，pandas 讀不到數字）改檢查 XML 裡的公式內容
+    _fcells = {k: v for k, v in done_cells.items() if isinstance(v, dict)}
+    _xml_new = {}
+    for (sh, r_, c_), v in _fcells.items():
+        if sh not in _xml_new:
+            _xml_new[sh] = zn.read(paths[sh]).decode("utf-8")
+        cm_ = re.search(r'<c\b[^>]*\br="%s%d"[^>]*>(.*?)</c>' % (_xl_col(c_), r_), _xml_new[sh], re.S)
+        got = re.search(r"<f>(.*?)</f>", cm_.group(1)) if cm_ else None
+        if not got or _norm_expr(_html.unescape(got.group(1))) != _norm_expr(v["f"]):
+            errs.append(f"{sh} {_xl_col(c_)}{r_} 應為公式 ={v['f']}，實際 {got.group(1) if got else '（不是公式）'}")
     xo, xn = pd.ExcelFile(BytesIO(raw)), pd.ExcelFile(BytesIO(new_bytes))
     if xn.sheet_names[:len(xo.sheet_names)] != xo.sheet_names or len(xn.sheet_names) != len(xo.sheet_names) + 1:
         errs.append("工作表清單與原檔不符")
@@ -2542,6 +2710,8 @@ def seu_verify_xlsx(raw, new_bytes, done_cells):
                 vo = do.iat[r_, c_] if r_ < len(do) and c_ < do.shape[1] else None
                 vn = dn.iat[r_, c_] if r_ < len(dn) and c_ < dn.shape[1] else None
                 key = (sh, r_ + 1, c_)
+                if key in _fcells:
+                    continue
                 if key in done_cells:
                     if _mnorm(vn) != _mnorm(done_cells[key]):
                         errs.append(f"{sh} {_xl_col(c_)}{r_ + 1} 應為 {done_cells[key]}，實際 {vn}")
@@ -2631,7 +2801,7 @@ def init_from_excel():
         # 本機環境：讀取真實 Excel
         recs = []
         for s, sh in SYSTEM_SHEETS.items():
-            recs.extend(read_system(sh, s))
+            recs.extend(read_system(sh, s, raw=EXCEL_FILE))
         return recs if recs else get_builtin_data()
     else:
         # 雲端環境：使用內建示範資料
@@ -2652,7 +2822,7 @@ _MERGE_EXTRA  = ("能效改善頻率", "改善執行難易度")
 _XL_SCORE_KEYS = ("_xl_seu_kwh_score", "_xl_seu_kw_score", "_xl_sc", "_xl_seu", "_xl_pri_share", "_xl_pri_age",
                   "_xl_pri_op", "_xl_pri_freq", "_xl_pri_diff", "_xl_pri_score", "_xl_pri_tag")
 _MERGE_LABEL = {"消耗功率(kW)": "功率", "運轉時數(hr/年)": "運轉時數", "外包商承攬商": "外包商",
-                "能效改善頻率": "頻率", "改善執行難易度": "難易度"}
+                "能效改善頻率": "頻率", "改善執行難易度": "難易度", "消耗功率算式": "功率算式", "運轉時數算式": "時數算式"}
 
 def _mnorm(v):
     """比對用的正規化：空值一律當空字串、2 與 2.0 視為相同、多餘空白與換行忽略。"""
@@ -2684,7 +2854,7 @@ def read_excel_for_merge(file_bytes):
     recs = []
     for s_, sh in SYSTEM_SHEETS.items():
         if sh in xls.sheet_names:
-            recs.extend(read_system(sh, s_, xls))
+            recs.extend(read_system(sh, s_, xls, raw=file_bytes))
     return recs, missing
 
 def compare_excel_with_db(xl_recs, db, with_match=False):
@@ -2697,7 +2867,7 @@ def compare_excel_with_db(xl_recs, db, with_match=False):
     def _diffs(i, x):
         d = [(f, _mnorm(db[i].get(f)), _mnorm(x.get(f))) for f in _MERGE_FIELDS
              if f != "設備編號" and _mnorm(db[i].get(f)) != _mnorm(x.get(f))]
-        for f in _MERGE_EXTRA:
+        for f in list(_MERGE_EXTRA) + list(EXPR_FIELDS):      # v3.9：功率／運轉時數算式也比對（兩邊都有才算變動）
             a, b = _mnorm(db[i].get(f)), _mnorm(x.get(f))
             if a and b and a != b:
                 d.append((f, a, b))
@@ -2731,6 +2901,9 @@ def compare_excel_with_db(xl_recs, db, with_match=False):
             continue
         i, diffs = match[j]; used.add(i)
         _fill = [f for f in _MERGE_EXTRA if not _mnorm(db[i].get(f)) and _mnorm(x.get(f))]
+        # v3.9：網頁沒有算式、Excel 有算式且算出來的數值相同 → 補填算式（例如 Excel 的 =6*23*12）
+        _fill += [ef for ef, vf in EXPR_FIELDS.items()
+                  if not _mnorm(db[i].get(ef)) and _mnorm(x.get(ef)) and _mnorm(db[i].get(vf)) == _mnorm(x.get(vf))]
         if _fill:
             fills.append((i, j, _fill))
         if diffs:
@@ -2747,7 +2920,7 @@ def compare_excel_with_db(xl_recs, db, with_match=False):
     def _pdiffs(i, x):
         d = [(f, _mnorm(db[i].get(f)), _mnorm(x.get(f))) for f in _MERGE_FIELDS
              if _mnorm(db[i].get(f)) != _mnorm(x.get(f)) and (f != "設備編號" or _has_real_code(x))]
-        for f in _MERGE_EXTRA:
+        for f in list(_MERGE_EXTRA) + list(EXPR_FIELDS):      # v3.9：功率／運轉時數算式也比對（兩邊都有才算變動）
             a, b = _mnorm(db[i].get(f)), _mnorm(x.get(f))
             if a and b and a != b:
                 d.append((f, a, b))
@@ -2782,6 +2955,8 @@ def compare_excel_with_db(xl_recs, db, with_match=False):
             # 內容完全相同、只是網頁有編號而 Excel 沒填（例如飲水供應機）：視為同一台，算在「相同」，不必再勾選
             n_same += 1
             _fill = [f for f in _MERGE_EXTRA if not _mnorm(db[i].get(f)) and _mnorm(x.get(f))]
+            _fill += [ef for ef, vf in EXPR_FIELDS.items()
+                      if not _mnorm(db[i].get(ef)) and _mnorm(x.get(ef)) and _mnorm(db[i].get(vf)) == _mnorm(x.get(vf))]
             if _fill:
                 fills.append((i, j, _fill))
             continue
@@ -2833,6 +3008,8 @@ def apply_excel_merge(db, xl_recs, items, fills=()):
             for f in _MERGE_EXTRA:          # Excel 空白時不動網頁的值
                 if _mnorm(x.get(f)):
                     rec[f] = x.get(f)
+            for ef in EXPR_FIELDS:          # v3.9：數值改成 Excel 的，算式也跟著 Excel（Excel 沒有算式就清掉），兩者才一致
+                rec[ef] = x.get(ef) or None
             for k in _XL_SCORE_KEYS:
                 rec[k] = x.get(k)
             if it["kind"] == "pair":
@@ -3161,8 +3338,11 @@ def build_assessment_xlsx(records):
             vals = {
                 C["name"]: txt(rec.get("設備名稱")), C["code"]: txt(rec.get("設備編號")), C["typ"]: txt(rec.get("設備型式")),
                 C["dept"]: txt(rec.get("設備部門")), C["bldg"]: txt(rec.get("所在棟別")), C["floor"]: txt(rec.get("所在樓層")),
-                C["kw"]: num(rec.get("消耗功率(kW)")), C["qty"]: qty, C["load"]: num(rec.get("負載率")),
-                C["hrs"]: num(rec.get("運轉時數(hr/年)")), C["year"]: year,
+                # v3.9：功率／運轉時數有算式就寫成 Excel 公式（例如 =8*23*12），沒有就寫數字
+                C["kw"]: ("=" + rec["消耗功率算式"]) if _is_const_expr(_norm_expr(rec.get("消耗功率算式"))) else num(rec.get("消耗功率(kW)")),
+                C["qty"]: qty, C["load"]: num(rec.get("負載率")),
+                C["hrs"]: ("=" + rec["運轉時數算式"]) if _is_const_expr(_norm_expr(rec.get("運轉時數算式"))) else num(rec.get("運轉時數(hr/年)")),
+                C["year"]: year,
                 C["freq"]: num(rec.get("能效改善頻率"), 3), C["crit"]: num(rec.get("自評重大性"), 3),
                 C["diff"]: num(rec.get("改善執行難易度"), 3),
                 C["mgr"]: txt(rec.get("設備管理者")), C["contractor"]: txt(rec.get("外包商承攬商")), C["var"]: txt(rec.get("相關變數")),
@@ -3514,6 +3694,52 @@ def _rerun_detail():
     except Exception:
         st.rerun()
 
+def kwh_calc_block(src, key, title="⚡ 耗電量計算（功率、年運轉時數可輸入算式，例如 8*23*12）"):
+    """v3.9：耗電量計算區。放在表單外面，離開欄位（或按 Enter）就即時更新年耗電量。
+    src：初值來源（設備 dict）；key：這組輸入框的識別字。回傳 {kw, kw_expr, qty, load, hrs, hrs_expr, err}。
+    初值只在第一次顯示、或來源設備的數值改變時（例如存檔後）才重設，打到一半的內容不會被蓋掉。"""
+    ks = {k: f"kc_{k}_{key}" for k in ("kw", "qty", "load", "hrs", "sig")}
+    sig = (_expr_display(src, "消耗功率(kW)"), _sf(src.get("設備數量")), _sf(src.get("負載率")), _expr_display(src, "運轉時數(hr/年)"))
+    if st.session_state.get(ks["sig"]) != sig:
+        st.session_state[ks["kw"]] = sig[0]
+        st.session_state[ks["qty"]] = int(sig[1] or 1) if (sig[1] or 1) >= 1 else 1
+        st.session_state[ks["load"]] = min(max(float(sig[2] if sig[2] is not None else 0.8), 0.1), 1.0)
+        st.session_state[ks["hrs"]] = sig[3]
+        st.session_state[ks["sig"]] = sig
+    with st.container(border=True):
+        st.markdown(f"**{title}**")
+        c1, c2, c3, c4 = st.columns(4)
+        kw_s = c1.text_input("消耗功率(kW)", key=ks["kw"], help="可輸入數字或算式，例如 5*0.745（HP 換算 kW）、110*15/1000")
+        qty = c2.number_input("設備數量", min_value=1, step=1, key=ks["qty"])
+        load = c3.slider("負載率", 0.1, 1.0, step=0.05, key=ks["load"])
+        hrs_s = c4.text_input("年運轉時數", key=ks["hrs"], help="可輸入數字或算式，例如 8*23*12（每日 8 小時 × 每月 23 天 × 12 個月）")
+        kw, kw_expr, e1 = parse_num_expr(kw_s)
+        hrs, hrs_expr, e2 = parse_num_expr(hrs_s)
+        for col, v, ex, er in ((c1, kw, kw_expr, e1), (c4, hrs, hrs_expr, e2)):
+            if er:
+                col.markdown(f"<div style='color:#dc2626;font-size:0.82em'>⚠️ {er}</div>", unsafe_allow_html=True)
+            elif ex:
+                col.markdown(f"<div style='color:#16a34a;font-size:0.82em'>＝ {v:,.6g}</div>", unsafe_allow_html=True)
+        err = e1 or e2
+        if not err and (kw is None or hrs is None):
+            err = "請輸入消耗功率與年運轉時數"
+        if err:
+            st.markdown(f"<div style='color:#dc2626'>年耗電量無法計算：{err}</div>", unsafe_allow_html=True)
+        else:
+            kwh = kw * qty * load * hrs
+            st.markdown(
+                f"<div style='background:#f0fdf4;border:1px solid #86efac;border-radius:6px;padding:6px 10px;color:#166534'>"
+                f"年耗電量（自動計算）<b style='font-size:1.15em'>{kwh:,.0f} kWh</b>　"
+                f"<span style='font-size:0.85em'>＝ {kw:,.6g} kW × {qty} 台 × 負載率 {load:g} × {hrs:,.6g} hr</span></div>",
+                unsafe_allow_html=True)
+    return {"kw": kw, "kw_expr": kw_expr, "qty": qty, "load": load, "hrs": hrs, "hrs_expr": hrs_expr, "err": err,
+            "_keys": ks}
+
+def kwh_calc_values(c):
+    """把耗電量計算區的結果轉成要存進設備資料的欄位"""
+    return {"消耗功率(kW)": c["kw"], "設備數量": c["qty"], "負載率": c["load"], "運轉時數(hr/年)": c["hrs"],
+            "消耗功率算式": c["kw_expr"], "運轉時數算式": c["hrs_expr"]}
+
 def _render_equipment_detail(r, db_idx, loop_idx):
     d1, d2, d3, d4 = st.columns(4)
     d1.metric("消耗功率",   f"{r.get('消耗功率(kW)','')} kW")
@@ -3772,20 +3998,19 @@ def _render_equipment_detail(r, db_idx, loop_idx):
     if st.session_state["edit_mode"] and db_idx is not None:
         st.markdown("---")
         cur = st.session_state["db"][db_idx]
+        # v3.9：功率、數量、負載率、年運轉時數移到表單上方的「耗電量計算」區，改了就即時算出年耗電量；
+        # 表單（其他欄位）按「儲存變更」時一起存檔
+        _calc = kwh_calc_block(cur, f"ed_{loop_idx}_{db_idx}")
         with st.form(f"ef_{loop_idx}_{db_idx}"):
             e1, e2, e3 = st.columns(3)
             with e1:
                 e_name = st.text_input("設備名稱", value=str(cur.get("設備名稱","") or ""))
                 e_id   = st.text_input("設備編號", value=str(cur.get("設備編號","") or ""))
-                e_dept = st.text_input("部門",     value=str(cur.get("設備部門","") or ""))
             with e2:
-                e_kw   = st.number_input("消耗功率(kW)", value=float(cur.get("消耗功率(kW)") or 0), min_value=0.0, step=0.1)
-                e_qty  = st.number_input("設備數量", value=int(cur.get("設備數量") or 1), min_value=1)
-                e_load = st.slider("負載率", 0.1, 1.0, float(cur.get("負載率") or 0.8), 0.05)
-            with e3:
-                e_hrs  = st.number_input("年運轉時數", value=float(cur.get("運轉時數(hr/年)") or 0), min_value=0.0)
-                e_crit = st.slider("自評重大性", 1, 5, int(cur.get("自評重大性") or 3))
+                e_dept = st.text_input("部門",     value=str(cur.get("設備部門","") or ""))
                 e_mgr  = st.text_input("設備管理者", value=str(cur.get("設備管理者","") or ""))
+            with e3:
+                e_crit = st.slider("自評重大性", 1, 5, int(cur.get("自評重大性") or 3))
             # 這 5 個欄位原本只會顯示在上方的唯讀資料表，卻沒有對應的輸入框可以改，
             # 導致「畫面上明明有這一列，卻怎麼改都改不動」。這裡補齊，跟上面的欄位一起存檔。
             e4, e5, e6 = st.columns(3)
@@ -3819,11 +4044,13 @@ def _render_equipment_detail(r, db_idx, loop_idx):
             with sv: save_ok = st.form_submit_button("💾 儲存變更", use_container_width=True)
             with cp: copy_ok = st.form_submit_button("📋 複製為新設備", use_container_width=True)
             with dl: del_ok  = st.form_submit_button("🗑️ 刪除", use_container_width=True)
-            if save_ok:
+            if save_ok and _calc["err"]:
+                st.error(f"❌ 沒有存檔：{_calc['err']}（請修正上方「耗電量計算」的欄位）")
+            elif save_ok:
                 st.session_state["db"][db_idx].update({
                     "設備名稱":e_name,"設備編號":e_id,"設備部門":e_dept,
-                    "消耗功率(kW)":e_kw,"設備數量":e_qty,"負載率":e_load,
-                    "運轉時數(hr/年)":e_hrs,"自評重大性":e_crit,"設備管理者":e_mgr,
+                    **kwh_calc_values(_calc),
+                    "自評重大性":e_crit,"設備管理者":e_mgr,
                     "設備型式":e_type,"所在棟別":e_bldg,"所在樓層":e_floor,
                     "設備年份":e_year,"使用年數":datetime.now().year - int(e_year),
                     "外包商承攬商":e_contractor,
@@ -3869,9 +4096,10 @@ def _render_equipment_detail(r, db_idx, loop_idx):
             st.success(_cp_msg)
         if st.session_state.get(_cp_flag):
             _src_name = " ".join(str(cur.get("設備名稱", "")).split())
+            st.markdown(f"**📋 複製「{_src_name}（{cur.get('設備編號','')}）」為新設備**")
+            _cpc = kwh_calc_block(cur, f"cp_{loop_idx}_{db_idx}", title="⚡ 新設備的耗電量（預設同原設備，可先調整）")
             with st.form(f"cpf_{loop_idx}_{db_idx}"):
-                st.markdown(f"**📋 複製「{_src_name}（{cur.get('設備編號','')}）」為新設備**  \n"
-                            "其他欄位（含評分）原樣帶過去，只需要填新的設備編號；照片選填，也可以建立後再補。")
+                st.caption("其他欄位（含評分）原樣帶過去，只需要填新的設備編號；照片選填，也可以建立後再補。")
                 cp_code = st.text_input("新設備編號 *", key=f"cp_code_{loop_idx}_{db_idx}")
                 cp_u1 = st.file_uploader("外觀照片（選填）", type=["jpg","jpeg","png"], key=f"cp_u1_{loop_idx}_{db_idx}")
                 cp_u2 = st.file_uploader("銘牌照片（選填）", type=["jpg","jpeg","png"], key=f"cp_u2_{loop_idx}_{db_idx}")
@@ -3886,6 +4114,8 @@ def _render_equipment_detail(r, db_idx, loop_idx):
                     existing = {" ".join(str(x.get("設備編號") or "").split()).lower() for x in st.session_state["db"]}
                     if not code_n:
                         st.error("請輸入新設備編號。")
+                    elif _cpc["err"]:
+                        st.error(f"❌ {_cpc['err']}（請修正上方「新設備的耗電量」）")
                     elif code_n.lower() in existing:
                         st.error(f"設備編號「{code_n}」已經存在，請換一個。")
                     else:
@@ -3893,6 +4123,13 @@ def _render_equipment_detail(r, db_idx, loop_idx):
                         new_rec = _copy.deepcopy(st.session_state["db"][db_idx])
                         new_rec["設備編號"] = code_n
                         new_rec["外觀照片"] = new_rec["銘牌照片"] = new_rec["銘牌照片2"] = None
+                        _cv = kwh_calc_values(_cpc)
+                        if any(_mnorm(new_rec.get(k)) != _mnorm(v) for k, v in _cv.items()):
+                            # 耗電量有調整：Excel 帶來的分數不再準確，改由程式依新數值計算
+                            for _xl_key in ("_xl_seu_kwh_score", "_xl_seu_kw_score", "_xl_sc", "_xl_seu", "_xl_pri_share",
+                                            "_xl_pri_age", "_xl_pri_op", "_xl_pri_freq", "_xl_pri_diff", "_xl_pri_score", "_xl_pri_tag"):
+                                new_rec.pop(_xl_key, None)
+                        new_rec.update(_cv)
                         cp_msgs = []
                         if cp_u1:
                             b64, ok, ck = compress_photo_to_b64(cp_u1)
@@ -4164,21 +4401,20 @@ elif "設備盤查" in menu:
     # 新增設備表單（修改模式）
     if st.session_state["edit_mode"]:
         with st.expander("➕ 新增設備（展開填寫）", expanded=False):
+            # v3.9：功率、數量、負載率、年運轉時數在表單上方的「耗電量計算」區，改了就即時算出年耗電量
+            _addc = kwh_calc_block({"消耗功率(kW)": 5.0, "設備數量": 1, "負載率": 0.85, "運轉時數(hr/年)": 2000.0},
+                                   f"add_{st.session_state.get('add_calc_ver', 0)}")
             with st.form("add_form", clear_on_submit=True):
                 c1, c2, c3 = st.columns(3)
                 with c1:
                     in_sys  = st.selectbox("所屬系統", list(SYSTEM_SHEETS.keys()))
                     in_name = st.text_input("設備名稱 *")
                     in_id   = st.text_input("設備編號 *")
-                    in_type = st.text_input("型式/說明")
                 with c2:
+                    in_type = st.text_input("型式/說明")
                     in_dept = st.text_input("設備部門")
                     in_bldg = st.text_input("所在棟別")
-                    in_kw   = st.number_input("消耗功率 (kW)", min_value=0.0, value=5.0, step=0.1)
-                    in_qty  = st.number_input("設備數量 (台)", min_value=1, value=1)
                 with c3:
-                    in_load = st.slider("負載率", 0.1, 1.0, 0.85, 0.05)
-                    in_hrs  = st.number_input("年運轉時數 (hr)", min_value=0.0, value=2000.0)
                     in_yr   = st.number_input("設備年份", 1990, 2030, 2015)
                     in_crit = st.slider("自評重大性 (1~5)", 1, 5, 3)
                 c4, c5 = st.columns(2)
@@ -4193,6 +4429,8 @@ elif "設備盤查" in menu:
                 if st.form_submit_button("💾 提交寫入資料庫", use_container_width=True):
                     if not in_name or not in_id:
                         st.error("設備名稱與編號為必填！")
+                    elif _addc["err"]:
+                        st.error(f"❌ {_addc['err']}（請修正上方「耗電量計算」的欄位）")
                     else:
                         photo1_b64, photo2_b64, photo2b_b64 = None, None, None
                         photo_msgs = []
@@ -4208,8 +4446,7 @@ elif "設備盤查" in menu:
                         new = {
                             "系統別": in_sys, "設備名稱": in_name, "設備編號": in_id,
                             "設備型式": in_type, "設備部門": in_dept, "所在棟別": in_bldg,
-                            "消耗功率(kW)": in_kw, "設備數量": in_qty, "負載率": in_load,
-                            "運轉時數(hr/年)": in_hrs, "設備年份": in_yr,
+                            **kwh_calc_values(_addc), "設備年份": in_yr,
                             "使用年數": datetime.now().year - int(in_yr),
                             "自評重大性": in_crit,
                             "能效改善頻率": in_freq, "改善執行難易度": in_diff,
@@ -4220,6 +4457,7 @@ elif "設備盤查" in menu:
                         st.session_state["db"].append(new)
                         save_json(st.session_state["db"])
                         log_activity("新增設備", f"{in_name}（{in_id}）" + (f"，已壓縮：{'；'.join(photo_msgs)}" if photo_msgs else ""))
+                        st.session_state["add_calc_ver"] = st.session_state.get("add_calc_ver", 0) + 1   # 耗電量計算區回到預設值
                         st.success(f"✅ 設備【{in_name}】已寫入！" + ("　📷 " + "、".join(photo_msgs) if photo_msgs else ""))
                         st.rerun()
 
@@ -5620,8 +5858,9 @@ elif "Excel" in menu:
                 _do_fill = False
                 if _fills:
                     with st.container(border=True):
-                        st.markdown(f"🔵 **補填：{len(_fills)} 台**網頁空白的「能效改善頻率」「改善執行難易度」，"
-                                    "會以 Excel 的值填入（網頁已有值的不會被蓋掉）。")
+                        st.markdown(f"🔵 **補填：{len(_fills)} 台**網頁空白的「能效改善頻率」「改善執行難易度」"
+                                    "或功率／運轉時數算式（例如 Excel 的 =6*23*12，數值相同才補），"
+                                    "會以 Excel 的內容填入（網頁已有的不會被蓋掉）。")
                         _do_fill = st.checkbox("一併補填", value=True, key="merge_do_fill")
 
                 # 🟣 對應：可能是同一台（編號或位置不同）——左邊網頁現有（保留照片）、右邊 Excel，差異反黃
@@ -5858,6 +6097,7 @@ elif "Excel" in menu:
                 _rows.append({"寫回": True, "類別": "🟡 網頁有更新" if d["kind"] == "update" else "🟣 編號／位置不同",
                               "系統": d["sys"], "設備": d["name"], "編號（網頁）": d["code"], "工作表／列": f"{d['sheet'][:4]} 第 {d['row']} 列",
                               "修改內容": "；".join(f"{_MERGE_LABEL.get(f, f)} {ov or '（空白）'} → {nv:g}" if isinstance(nv, float)
+                                                  else f"{_MERGE_LABEL.get(f, f)} {ov or '（空白）'} → ={nv['f']}" if isinstance(nv, dict)
                                                   else f"{_MERGE_LABEL.get(f, f)} {ov or '（空白）'} → {nv}" for f, _c, ov, nv in d["writes"])})
             if _rows:
                 st.caption("取消勾選的設備不會寫回；公式儲存格（例如自動計算的欄位）一律不覆蓋，會列在紀錄表第③段。")
