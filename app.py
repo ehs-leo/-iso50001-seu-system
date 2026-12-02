@@ -3707,7 +3707,7 @@ def kwh_calc_block(src, key, title="⚡ 耗電量計算（功率、年運轉時�
         st.session_state[ks["hrs"]] = sig[3]
         st.session_state[ks["sig"]] = sig
     with st.container(border=True):
-        st.markdown(f"**{title}**")
+        st.markdown("**" + title.replace("*", "\\*") + "**")   # 跳脫 *，否則 8*23*12 會被 Markdown 當成斜體而顯示成 82312
         c1, c2, c3, c4 = st.columns(4)
         kw_s = c1.text_input("消耗功率(kW)", key=ks["kw"], help="可輸入數字或算式，例如 5*0.745（HP 換算 kW）、110*15/1000")
         qty = c2.number_input("設備數量", min_value=1, step=1, key=ks["qty"])
