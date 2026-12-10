@@ -4720,11 +4720,13 @@ elif "設備盤查" in menu:
     # （側邊欄、篩選列、摘要卡片、全部設備重新計分…）整個重跑一遍，點選反應會快很多。
     # 若部署後發現清單或視窗行為怪怪的，把下面這一行 @st.fragment 刪掉就會退回整頁重跑。
     @st.fragment
-    def _equipment_table_view(items, start, key_prefix, show_system=False):
+    def _equipment_table_view(items, start, key_prefix, show_system=False, max_kwh=None):
         """設備清單：每台設備一排，「設備名稱」本身是按鈕，點了彈出詳情視窗。
         字體大小與對齊（置中／靠左）受「版面格式設定」的設備盤查表格字體、表格對齊控制（名稱按鈕撐滿整格，文字依對齊設定置中或靠左）；
         評分 4.0 以上顯示紅色圓角標籤。照片有無欄位只在管理員解鎖後顯示。
-        代價：沒有「點標題排序」，清單順序固定（系統模式為 A 級在前、再依年耗電由大到小）。"""
+        代價：沒有「點標題排序」，清單順序固定（系統模式為 A 級在前、再依年耗電由大到小）。
+        v3.10（H 方案的精簡表格）：名稱改成連結樣式（不再是方框按鈕），A 級改成名稱前的「⭐」；
+        棟別＋樓層合併成「位置」；年耗電旁加長條（以 max_kwh 為滿格，跨頁比例一致）。"""
         import html as _html
         if not items:
             st.info("沒有符合條件的設備。")
@@ -4738,11 +4740,12 @@ elif "設備盤查" in menu:
         cols = []
         if show_system:
             cols.append(("系統", 1.1))
-        cols += [("設備名稱", 2.3), ("編號", 1.2), ("部門", 1.2), ("棟別", 0.9), ("樓層", 1.3),
-                 ("年耗電(kWh)", 1.3), ("評分", 0.9), ("A級", 1.0)]
+        cols += [("設備名稱", 2.3), ("編號", 1.2), ("部門", 1.2), ("位置", 1.8),
+                 ("年耗電(kWh)", 1.8), ("評分", 0.8)]
         if is_admin:
             cols += [("外觀照片", 1.0), ("銘牌照片", 1.0)]
         widths = [w for _, w in cols]
+        _maxk = max_kwh or max((r["_kwh"] for r in items), default=0) or 1
 
         # v3.7：畫面變窄時等比例縮小（字體與內距跟著清單寬度縮放，排版不變）。
         # 以清單寬度 _EQ_REF_W px 為基準：寬度 ≥ 基準時用版面設定的字體大小（最大值），變窄時按比例縮小，
@@ -4762,12 +4765,18 @@ elif "設備盤查" in menu:
         .st-key-eq_tbl .eqh {{ background:#1a3a5c; color:#fff; font-weight:700; padding:{_pv} {_ph}; }}
         .st-key-eq_tbl div[data-testid="stButton"] {{ width:100%; padding:calc({_pv} / 2) {_ph}; }}
         .st-key-eq_tbl div[data-testid="stButton"] button {{
-            border:1px solid #b8b8b2; border-radius:6px; background:#fff; min-height:0; padding:calc({_pv} / 2.5) {_ph};
-            width:100% !important; justify-content:{flex}; }}
+            border:none; border-radius:4px; background:transparent; min-height:0; padding:calc({_pv} / 2.5) {_ph};
+            width:100% !important; justify-content:{flex}; box-shadow:none; }}
         .st-key-eq_tbl div[data-testid="stButton"] button [data-testid="stMarkdownContainer"] {{ width:100%; text-align:{align}; }}
         .st-key-eq_tbl div[data-testid="stButton"] button p {{ font-size:{_fz} !important; color:#0C447C !important;
             text-align:{align}; width:100%; }}
-        .st-key-eq_tbl div[data-testid="stButton"] button:hover {{ background:#eff6ff; border-color:#378ADD; }}
+        .st-key-eq_tbl div[data-testid="stButton"] button:hover {{ background:#eff6ff; }}
+        .st-key-eq_tbl div[data-testid="stButton"] button:hover p {{ text-decoration:underline; }}
+        .st-key-eq_tbl .eqloc {{ display:inline-block; padding:0 8px; border-radius:6px; background:#f1efe8; color:#444441; }}
+        .st-key-eq_tbl .eqbar {{ display:inline-block; height:0.6em; border-radius:4px; background:#85b7eb;
+            vertical-align:middle; margin-right:6px; }}
+        .st-key-eq_tbl .eqsc {{ display:inline-block; min-width:2.6em; border-radius:10px; padding:0 8px;
+            background:#f1efe8; color:#444441; text-align:center; }}
         </style>
         """, unsafe_allow_html=True)
 
@@ -4783,7 +4792,8 @@ elif "設備盤查" in menu:
                 for ci, (title, _) in enumerate(cols):
                     with row[ci]:
                         if title == "設備名稱":
-                            if st.button(name or "（未命名）", key=f"eqbtn_{key_prefix}_{start + li}", use_container_width=True):
+                            _lbl = ("⭐ " if r["_seu"] == "A" else "") + (name or "（未命名）")
+                            if st.button(_lbl, key=f"eqbtn_{key_prefix}_{start + li}", use_container_width=True):
                                 clicked = (r, start + li)
                             continue
                         if title == "系統":
@@ -4792,18 +4802,15 @@ elif "設備盤查" in menu:
                             txt = _html.escape(" ".join(str(r.get("設備編號", "") or "").split()))
                         elif title == "部門":
                             txt = _html.escape(" ".join(str(r.get("設備部門", "") or "").split()))
-                        elif title == "棟別":
-                            txt = _html.escape(" ".join(str(r.get("所在棟別", "") or "").split()))
-                        elif title == "樓層":
-                            txt = _html.escape(" ".join(str(r.get("所在樓層", "") or "").split()))
+                        elif title == "位置":
+                            _loc = " ".join(f"{r.get('所在棟別', '') or ''} {r.get('所在樓層', '') or ''}".split())
+                            txt = f"<span class='eqloc'>{_html.escape(_loc)}</span>" if _loc else ""
                         elif title == "年耗電(kWh)":
-                            txt = f"{int(round(r['_kwh'])):d}"
+                            _w = max(0.0, min(1.0, r["_kwh"] / _maxk)) * 4.5   # 長條最長 4.5em
+                            txt = f"<span class='eqbar' style='width:{_w:.2f}em'></span>{r['_kwh']:,.0f}"
                         elif title == "評分":
-                            txt = (f"<span style='background:#E24B4A;color:#fff;border-radius:10px;"
-                                   f"padding:1px 10px;font-weight:600'>{r['_sc']:.1f}</span>"
-                                   if r["_sc"] >= 4.0 else f"{r['_sc']:.1f}")
-                        elif title == "A級":
-                            txt = "⭐ A級" if r["_seu"] == "A" else ""
+                            txt = (f"<span class='eqsc' style='background:#E24B4A;color:#fff;font-weight:600'>{r['_sc']:.1f}</span>"
+                                   if r["_sc"] >= 4.0 else f"<span class='eqsc'>{r['_sc']:.1f}</span>")
                         elif title == "外觀照片":
                             txt = "✓" if r.get("外觀照片") else "✗"
                         else:
@@ -4919,13 +4926,47 @@ elif "設備盤查" in menu:
         a_list = [r for r in sl if r["_seu"]=="A"]
         total_kwh = sum(r['_kwh'] for r in sl)
         st.caption(f"共 **{len(sl)}** 台 ｜ A級 **{len(a_list)}** 台 ｜ 年耗電 **{total_kwh:,.0f}** kWh")
-        # A級優先顯示在最上方，其餘設備依序排列
-        sorted_sl = sorted(sl, key=lambda r: (0 if r["_seu"]=="A" else 1, -r["_kwh"]))
 
-        total_pages = max(1, math.ceil(len(sorted_sl) / PAGE_SIZE))
-        page = narrow_page_with_confirm(f"{sn} 頁數", total_pages, f"page_{sn}_val", f"page_{sn}") if total_pages > 1 else 1
-        start = (page - 1) * PAGE_SIZE
-        _equipment_table_view(sorted_sl[start:start + PAGE_SIZE], start, f"{sn}_{page}")
+        # v3.10（H 方案）：棟別／部門快速篩選。點一下標籤就縮小範圍；標籤上的台數會依另一列目前的選擇即時更新。
+        # 只篩選畫面上的清單，不影響上方摘要卡片、台數統計與下方 CSV 匯出（仍是整個系統）。
+        _bkey = lambda r: " ".join(str(r.get("所在棟別", "") or "").split()) or "未填"
+        _dkey = lambda r: " ".join(str(r.get("設備部門", "") or "").split()) or "未填"
+        def _pick(label, key, vals_all, cnt):
+            # 選項順序依「整個系統」的台數多到少，固定不動（不會因另一列的選擇而跳位置）；
+            # 另一列篩選後變 0 台的選項仍保留（顯示 0）。先前選的值若已不在資料裡（例如設備被刪）就回到全部
+            _all = {}
+            for v in vals_all:
+                _all[v] = _all.get(v, 0) + 1
+            opts = ["全部"] + sorted(_all, key=lambda v: (-_all[v], v))
+            if st.session_state.get(key) not in opts:
+                st.session_state[key] = "全部"
+            _tot = sum(cnt.values())
+            v = st.pills(label, opts, selection_mode="single", key=key,
+                         format_func=lambda o: f"全部 {_tot}" if o == "全部" else f"{o} {cnt.get(o, 0)}")
+            return v or "全部"          # 再點一次已選的標籤會取消選取，視同「全部」
+        _bsel = st.session_state.get(f"eqf_b_{sn}", "全部") or "全部"
+        _dsel = st.session_state.get(f"eqf_d_{sn}", "全部") or "全部"
+        _bcnt, _dcnt = {}, {}
+        for r in sl:
+            if _dsel == "全部" or _dkey(r) == _dsel:
+                _bcnt[_bkey(r)] = _bcnt.get(_bkey(r), 0) + 1
+            if _bsel == "全部" or _bkey(r) == _bsel:
+                _dcnt[_dkey(r)] = _dcnt.get(_dkey(r), 0) + 1
+        _fb = _pick("棟別", f"eqf_b_{sn}", [_bkey(r) for r in sl], _bcnt)
+        _fd = _pick("部門", f"eqf_d_{sn}", [_dkey(r) for r in sl], _dcnt)
+        fl = [r for r in sl if (_fb == "全部" or _bkey(r) == _fb) and (_fd == "全部" or _dkey(r) == _fd)]
+        if _fb != "全部" or _fd != "全部":
+            st.caption(f"篩選後 **{len(fl)}** 台 ｜ 年耗電 **{sum(r['_kwh'] for r in fl):,.0f}** kWh")
+
+        # A級優先顯示在最上方，其餘設備依序排列
+        sorted_sl = sorted(fl, key=lambda r: (0 if r["_seu"]=="A" else 1, -r["_kwh"]))
+        _PS = 30   # 系統分頁每頁 30 台（搜尋模式仍為 PAGE_SIZE）
+        _maxk = max((r["_kwh"] for r in sorted_sl), default=0)   # 長條以篩選後最大值為滿格，換頁比例不變
+        _fk = f"{sn}_{_fb}_{_fd}"                                # 換篩選條件就從第 1 頁開始
+        total_pages = max(1, math.ceil(len(sorted_sl) / _PS))
+        page = narrow_page_with_confirm(f"{sn} 頁數", total_pages, f"page_{_fk}_val", f"page_{_fk}") if total_pages > 1 else 1
+        start = (page - 1) * _PS
+        _equipment_table_view(sorted_sl[start:start + _PS], start, f"{_fk}_{page}", max_kwh=_maxk)
         if total_pages > 1:
             st.caption(f"第 {page} / {total_pages} 頁（共 {len(sorted_sl)} 台）")
 
