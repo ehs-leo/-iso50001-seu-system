@@ -3906,6 +3906,72 @@ def kwh_calc_values(c):
     return {"消耗功率(kW)": c["kw"], "設備數量": c["qty"], "負載率": c["load"], "運轉時數(hr/年)": c["hrs"],
             "消耗功率算式": c["kw_expr"], "運轉時數算式": c["hrs_expr"]}
 
+def score_preview_block(src, key, calc):
+    """v3.10（S2）：修改模式的「評分即時試算」區，放在「耗電量計算」區下面、表單外面。
+    手動輸入：設備年份、自評重大性、能效改善頻率、改善執行難易度（初值取自設備目前的值，沒填過的自評用 3 分）；
+    自動帶入：年耗電量（取自耗電量計算區）、使用年數、各因子級距分數、加權小計、重大性評分／優先改善評分與 A／I 級判定。
+    級距與權重和 calc_row／calc_priority 完全相同；這裡只顯示試算，要按表單的「儲存變更」才會存檔。
+    回傳 {year, crit, freq, diff}。"""
+    _now = datetime.now().year
+    ks = {k: f"sp_{k}_{key}" for k in ("yr", "cr", "fq", "df", "sig")}
+    sig = (src.get("設備年份"), src.get("自評重大性"), src.get("能效改善頻率"), src.get("改善執行難易度"))
+    if st.session_state.get(ks["sig"]) != sig:      # 第一次顯示或存檔後資料變了才重設初值，打到一半不會被蓋掉
+        try:
+            _y = int(float(sig[0]))
+        except (TypeError, ValueError):
+            _y = _now
+        st.session_state[ks["yr"]] = min(max(_y, 1980), _now)
+        for k, v in (("cr", sig[1]), ("fq", sig[2]), ("df", sig[3])):
+            try:
+                st.session_state[ks[k]] = min(max(int(float(v)), 1), 5)
+            except (TypeError, ValueError):
+                st.session_state[ks[k]] = 3
+        st.session_state[ks["sig"]] = sig
+    with st.container(border=True):
+        st.markdown("**📐 評分即時試算（依評分標準自動代入，按下方「儲存變更」才會存檔）**")
+        c1, c2, c3, c4 = st.columns(4)
+        yr = c1.number_input("設備年份", min_value=1980, max_value=_now, step=1, key=ks["yr"])
+        cr = c2.slider("自評重大性", 1, 5, key=ks["cr"])
+        fq = c3.slider("能效改善頻率（1=5年內新機，5=10年以上從未改善）", 1, 5, key=ks["fq"])
+        dfv = c4.slider("改善執行難易度（1=不會改善，5=可立即改善）", 1, 5, key=ks["df"])
+        if calc.get("err"):
+            st.markdown(f"<div style='color:#dc2626'>年耗電量無法計算，評分暫停試算：{calc['err']}</div>", unsafe_allow_html=True)
+        else:
+            kw, hrs = calc["kw"], calc["hrs"]
+            kwh = kw * calc["qty"] * calc["load"] * hrs
+            age = _now - int(yr)
+            pct = kwh / TOTAL_KWH * 100 if TOTAL_KWH else 0
+            a1, a2 = score_consumption(kwh), score_power(kw)
+            i1, i2, i3 = score_energy_share(kwh, TOTAL_KWH), score_age(age), score_operation(hrs)
+            sa = round(a1 * 0.3 + a2 * 0.4 + cr * 0.3, 2)
+            si = round(i1 * 0.15 + i2 * 0.30 + i3 * 0.05 + fq * 0.20 + dfv * 0.30, 2)
+            def _tbl(rows, total_lbl, total, tag):
+                hl = "background:#fcebeb;color:#991b1b;font-weight:700" if total >= 4.0 else "font-weight:700"
+                return pd.DataFrame({
+                    "鑑別因子": [r_[0] for r_ in rows] + [total_lbl],
+                    "數值":     [r_[1] for r_ in rows] + [""],
+                    "分數":     [r_[2] for r_ in rows] + [f"<span style='{hl};padding:0 6px;border-radius:6px'>{tag}</span>"],
+                    "權重":     [f"{r_[3]:.0%}" for r_ in rows] + [""],
+                    "小計":     [f"{r_[2] * r_[3]:.2f}" for r_ in rows] + [f"<span style='{hl};padding:0 6px;border-radius:6px'>{total:.2f}</span>"],
+                })
+            t1, t2 = st.columns(2)
+            with t1:
+                st.caption("重大能源使用鑑別（A 級，總分 ≥ 4）")
+                centered_table(_tbl([("單一設備耗能量", f"{kwh:,.0f} kWh", a1, 0.30),
+                                     ("單一設備消耗功率", f"{kw:,.6g} kW", a2, 0.40),
+                                     ("自評重大性", "自評", cr, 0.30)],
+                                    "重大性評分", sa, "⭐ A 級" if sa >= 4.0 else "一般設備"), context="equip")
+            with t2:
+                st.caption("優先改善項目鑑別（I 級，總分 ≥ 4）")
+                centered_table(_tbl([("設備耗能估比", f"{pct:.2f}%", i1, 0.15),
+                                     ("設備老舊度", f"{age} 年（{_now}−{int(yr)}）", i2, 0.30),
+                                     ("設備運轉度", f"{hrs:,.6g} hr", i3, 0.05),
+                                     ("能效改善頻率", "自評", fq, 0.20),
+                                     ("改善執行難易度", "自評", dfv, 0.30)],
+                                    "優先改善評分", si, "🔧 I 級" if si >= 4.0 else "一般設備"), context="equip")
+            st.caption(f"耗能估比的分母為全廠年總用電 {TOTAL_KWH:,.0f} kWh。")
+    return {"year": int(yr), "crit": int(cr), "freq": int(fq), "diff": int(dfv)}
+
 def _render_equipment_detail(r, db_idx, loop_idx):
     d1, d2, d3, d4 = st.columns(4)
     d1.metric("消耗功率",   f"{r.get('消耗功率(kW)','')} kW")
@@ -4177,6 +4243,9 @@ def _render_equipment_detail(r, db_idx, loop_idx):
         # v3.9：功率、數量、負載率、年運轉時數移到表單上方的「耗電量計算」區，改了就即時算出年耗電量；
         # 表單（其他欄位）按「儲存變更」時一起存檔
         _calc = kwh_calc_block(cur, f"ed_{loop_idx}_{db_idx}")
+        # v3.10（S2）：設備年份與 3 個自評項目移到表單外的「評分即時試算」區，改了就即時代入評分標準
+        _sp = score_preview_block(cur, f"ed_{loop_idx}_{db_idx}", _calc)
+        e_year, e_crit, e_freq, e_diff = _sp["year"], _sp["crit"], _sp["freq"], _sp["diff"]
         with st.form(f"ef_{loop_idx}_{db_idx}"):
             e1, e2, e3 = st.columns(3)
             with e1:
@@ -4186,28 +4255,15 @@ def _render_equipment_detail(r, db_idx, loop_idx):
                 e_dept = st.text_input("部門",     value=str(cur.get("設備部門","") or ""))
                 e_mgr  = st.text_input("設備管理者", value=str(cur.get("設備管理者","") or ""))
             with e3:
-                e_crit = st.slider("自評重大性", 1, 5, int(cur.get("自評重大性") or 3))
-            # 這 5 個欄位原本只會顯示在上方的唯讀資料表，卻沒有對應的輸入框可以改，
-            # 導致「畫面上明明有這一列，卻怎麼改都改不動」。這裡補齊，跟上面的欄位一起存檔。
-            e4, e5, e6 = st.columns(3)
-            with e4:
                 e_type = st.text_input("型式說明", value=str(cur.get("設備型式","") or ""))
                 e_contractor = st.text_input("外包商承攬商", value=str(cur.get("外包商承攬商","") or ""))
+            # 這些欄位原本只會顯示在上方的唯讀資料表，卻沒有對應的輸入框可以改，
+            # 導致「畫面上明明有這一列，卻怎麼改都改不動」。這裡補齊，跟上面的欄位一起存檔。
+            e5, e6, _e7 = st.columns(3)
             with e5:
                 e_bldg  = st.text_input("所在棟別", value=str(cur.get("所在棟別","") or ""))
-                e_floor = st.text_input("所在樓層", value=str(cur.get("所在樓層","") or ""))
             with e6:
-                e_year = st.number_input("設備年份", value=int(cur.get("設備年份") or datetime.now().year),
-                                          min_value=1980, max_value=datetime.now().year, step=1)
-            # 「優先改善項目鑑別（I 級）」評分要用到的兩個自評欄位，跟「自評重大性」一樣
-            # 是廠內人員手動評 1~5 分，不是自動算出來的。
-            e7, e8 = st.columns(2)
-            with e7:
-                e_freq = st.slider("能效改善頻率（1=5年內新機，5=10年以上從未改善）", 1, 5,
-                                    int(cur.get("能效改善頻率") or 3))
-            with e8:
-                e_diff = st.slider("改善執行難易度（1=不會改善，5=可立即改善）", 1, 5,
-                                    int(cur.get("改善執行難易度") or 3))
+                e_floor = st.text_input("所在樓層", value=str(cur.get("所在樓層","") or ""))
             up1 = st.file_uploader("更新外觀照片", type=["jpg","jpeg","png"], key=f"u1_{loop_idx}_{db_idx}")
             up2 = st.file_uploader("更新銘牌照片", type=["jpg","jpeg","png"], key=f"u2_{loop_idx}_{db_idx}")
             up2b = st.file_uploader("新增/更新銘牌照片2（選填，第2個馬達名牌）",
