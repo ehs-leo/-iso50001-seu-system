@@ -3943,7 +3943,11 @@ def _render_equipment_detail(r, db_idx, loop_idx):
         _any_photo = bool(r.get("外觀照片") or r.get("銘牌照片") or r.get("銘牌照片2") or (
             db_idx is not None and any(st.session_state["db"][db_idx].get(k)
                                        for k in ("外觀照片", "銘牌照片", "銘牌照片2"))))
-        if _is_admin or _any_photo:
+        # v3.10（N2）：非修改模式（含訪客）且只有銘牌照片（沒有外觀照片、也沒有第 2 張銘牌照片）時，
+        # 不顯示「設備影像」標題，銘牌照片改成約 8 成寬置中，避免照片擠在右邊、左邊留一塊空白。
+        _pget = lambda k: r.get(k) or (st.session_state["db"][db_idx].get(k) if db_idx is not None else None)
+        _np_only = (not _is_admin) and bool(_pget("銘牌照片")) and not _pget("外觀照片") and not _pget("銘牌照片2")
+        if (_is_admin or _any_photo) and not _np_only:
             st.markdown("**📷 設備影像**")
 
         rot_key1 = f"rot_p1_{loop_idx}_{db_idx if db_idx is not None else 0}"
@@ -4020,7 +4024,10 @@ def _render_equipment_detail(r, db_idx, loop_idx):
             st.session_state["db"][db_idx].get("銘牌照片2") if db_idx is not None else None)
         show_2nd_nameplate = bool(photo2b_data) or st.session_state.get("edit_mode")
 
-        if show_2nd_nameplate:
+        if _np_only:
+            ph1 = st.container()                                  # 沒有外觀照片、非修改模式 → 這格不會畫出任何東西
+            _sp_l, ph2, _sp_r = st.columns([0.09, 0.82, 0.09])    # 銘牌照片約 8 成寬、置中
+        elif show_2nd_nameplate:
             ph1, ph2, ph3 = st.columns([1, 2, 2])
         else:
             ph1, ph2 = st.columns([1, 2])
@@ -4062,7 +4069,10 @@ def _render_equipment_detail(r, db_idx, loop_idx):
         with ph2:
             photo2_data = r.get("銘牌照片") or (
                 st.session_state["db"][db_idx].get("銘牌照片") if db_idx is not None else None)
-            if photo2_data or _is_admin:
+            if _np_only:     # 置中版面：說明文字跟著照片置中（樣式比照 st.caption）
+                st.markdown("<div style='text-align:center;font-size:14px;color:rgba(49,51,63,0.6)'>🏷️ 銘牌照片（橫式）</div>",
+                            unsafe_allow_html=True)
+            elif photo2_data or _is_admin:
                 st.caption("🏷️ 銘牌照片（橫式）")
             if photo2_data:
                 try:
