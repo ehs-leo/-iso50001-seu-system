@@ -3866,7 +3866,10 @@ def kwh_calc_block(src, key, title="⚡ 耗電量計算（功率、年運轉時�
     初值只在第一次顯示、或來源設備的數值改變時（例如存檔後）才重設，打到一半的內容不會被蓋掉。"""
     ks = {k: f"kc_{k}_{key}" for k in ("kw", "qty", "load", "hrs", "sig")}
     sig = (_expr_display(src, "消耗功率(kW)"), _sf(src.get("設備數量")), _sf(src.get("負載率")), _expr_display(src, "運轉時數(hr/年)"))
-    if st.session_state.get(ks["sig"]) != sig:
+    # 修正（v3.10）：切到別的頁面時 Streamlit 會清掉輸入框的值，但 sig（非輸入框）還在，
+    # 原本只比對 sig 會誤以為「已帶過初值」，再打開同一台設備時輸入框變成空白／最小值。
+    # 所以輸入框的值只要有一個不見了，也要重新帶入初值。
+    if st.session_state.get(ks["sig"]) != sig or any(ks[k] not in st.session_state for k in ("kw", "qty", "load", "hrs")):
         st.session_state[ks["kw"]] = sig[0]
         st.session_state[ks["qty"]] = int(sig[1] or 1) if (sig[1] or 1) >= 1 else 1
         st.session_state[ks["load"]] = min(max(float(sig[2] if sig[2] is not None else 0.8), 0.1), 1.0)
@@ -3915,7 +3918,8 @@ def score_preview_block(src, key, calc):
     _now = datetime.now().year
     ks = {k: f"sp_{k}_{key}" for k in ("yr", "cr", "fq", "df", "sig")}
     sig = (src.get("設備年份"), src.get("自評重大性"), src.get("能效改善頻率"), src.get("改善執行難易度"))
-    if st.session_state.get(ks["sig"]) != sig:      # 第一次顯示或存檔後資料變了才重設初值，打到一半不會被蓋掉
+    # 第一次顯示、存檔後資料變了、或輸入框的值被 Streamlit 清掉（切換頁面後）才重設初值，打到一半不會被蓋掉
+    if st.session_state.get(ks["sig"]) != sig or any(ks[k] not in st.session_state for k in ("yr", "cr", "fq", "df")):
         try:
             _y = int(float(sig[0]))
         except (TypeError, ValueError):
