@@ -237,10 +237,11 @@ def narrow_select_with_confirm(label, options, state_key, key_prefix):
                 st.rerun()
     return st.session_state[state_key]
 
-def narrow_page_with_confirm(label, total_pages, state_key, key_prefix):
+def narrow_page_with_confirm(label, total_pages, state_key, key_prefix, flag_key=None):
     """頁碼切換：用「◀ 上一頁 / 下一頁 ▶」按鈕取代 -/+ 數字輸入框。
     每按一次只會換一頁、只觸發一次重新整理，不需要像文字/下拉選單那樣另外
-    加確認鍵；到第一頁或最後一頁時對應的按鈕會自動變成不可點擊。"""
+    加確認鍵；到第一頁或最後一頁時對應的按鈕會自動變成不可點擊。
+    flag_key（v3.10）：有給的話，換頁時把 st.session_state[flag_key] 設為 True，讓呼叫端在重跑後做額外動作（例如捲回表格開頭）。"""
     if state_key not in st.session_state:
         st.session_state[state_key] = 1
     st.session_state[state_key] = min(max(1, st.session_state[state_key]), total_pages)
@@ -252,6 +253,8 @@ def narrow_page_with_confirm(label, total_pages, state_key, key_prefix):
             if st.button("◀ 上一頁", key=f"{key_prefix}_prev", use_container_width=True,
                          disabled=st.session_state[state_key] <= 1):
                 st.session_state[state_key] -= 1
+                if flag_key:
+                    st.session_state[flag_key] = True
                 st.rerun()
         with ct:
             st.markdown(
@@ -261,6 +264,8 @@ def narrow_page_with_confirm(label, total_pages, state_key, key_prefix):
             if st.button("下一頁 ▶", key=f"{key_prefix}_next", use_container_width=True,
                          disabled=st.session_state[state_key] >= total_pages):
                 st.session_state[state_key] += 1
+                if flag_key:
+                    st.session_state[flag_key] = True
                 st.rerun()
     return st.session_state[state_key]
 
@@ -4960,15 +4965,34 @@ elif "設備盤查" in menu:
 
         # A級優先顯示在最上方，其餘設備依序排列
         sorted_sl = sorted(fl, key=lambda r: (0 if r["_seu"]=="A" else 1, -r["_kwh"]))
-        _PS = 30   # 系統分頁每頁 30 台（搜尋模式仍為 PAGE_SIZE）
+        _PS = PAGE_SIZE   # 每頁 20 台（與搜尋模式相同）
         _maxk = max((r["_kwh"] for r in sorted_sl), default=0)   # 長條以篩選後最大值為滿格，換頁比例不變
         _fk = f"{sn}_{_fb}_{_fd}"                                # 換篩選條件就從第 1 頁開始
         total_pages = max(1, math.ceil(len(sorted_sl) / _PS))
         page = narrow_page_with_confirm(f"{sn} 頁數", total_pages, f"page_{_fk}_val", f"page_{_fk}") if total_pages > 1 else 1
         start = (page - 1) * _PS
+        if st.session_state.pop("_eq_scroll_to_tbl", False):
+            # Streamlit 重跑後會停在原本的捲動位置（頁面底部），用一小段 JS 把畫面捲到清單表格開頭
+            _js = ("""<script>
+            (function(){var n=0;var t=setInterval(function(){
+              var el=window.parent.document.querySelector('.st-key-eq_tbl');
+              if(el){el.scrollIntoView({block:'start'});
+                /* 往回捲一點，讓上方的頁碼與表頭不被 Streamlit 頂端列遮住 */
+                var m=window.parent.document.querySelector('[data-testid="stMain"]')||window.parent.document.scrollingElement;
+                if(m){m.scrollBy(0,-160);} clearInterval(t);}
+              if(++n>40){clearInterval(t);} },100);})();
+            </script>""")
+            try:      # 新版 Streamlit：st.html 可直接執行 JS（window.parent 在主頁面就是自己）
+                st.html(_js, unsafe_allow_javascript=True)
+            except TypeError:   # 舊版沒有這個參數時，退回 components.html（iframe 裡用 window.parent 操作主頁面）
+                import streamlit.components.v1 as _cv1
+                _cv1.html(_js, height=0)
         _equipment_table_view(sorted_sl[start:start + _PS], start, f"{_fk}_{page}", max_kwh=_maxk)
         if total_pages > 1:
-            st.caption(f"第 {page} / {total_pages} 頁（共 {len(sorted_sl)} 台）")
+            # P2：表格下方再放一組換頁按鈕（和上方共用同一個頁碼，按哪一組都可以），看完不用捲回上面
+            _end = min(start + _PS, len(sorted_sl))
+            narrow_page_with_confirm(f"第 {start + 1}–{_end} 台，共 {len(sorted_sl)} 台", total_pages,
+                                     f"page_{_fk}_val", f"page_{_fk}_bottom", flag_key="_eq_scroll_to_tbl")  # 換頁後自動捲回表格開頭
 
         st.divider()
         _csv_exclude = ("外觀照片","銘牌照片","銘牌照片2","_kwh","_sc","_seu",
