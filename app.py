@@ -2335,31 +2335,39 @@ def _enb_download_button(meta, key_sfx):
         else:
             st.rerun()
 
-# ── 設備能源基線頁（研磨機、大型攪拌機）：表格縮小＋右側差異分析卡片（v3.10，D2-a 版面）──
-# 只標出「耗能/時數」那一格：超出基線紅色、有說明但在範圍內黃色；月份旁加編號，對應右側卡片。
-# 卡片只列「超出基線」或「有填寫說明」的月份，超標的排前面；其他月份不列，避免右側一長串空白。
-def _enb_eq_flag_months(months, ratio, exceed_flags, diff):
-    """回傳 (卡片清單, 月份→編號)。編號依月份順序（表格由上往下讀），卡片則超標在前。"""
+# ── 能源基線四頁共用：表格縮小＋右側差異分析卡片（v3.10，D2-a 版面；單位產量耗能、整廠用電量另加 U-B、E1）──
+# 表格只標出「比較值」那一格：超出基線紅色、有說明但在範圍內黃色；月份旁加編號，對應右側卡片。
+# 卡片只列「超出基線」「有填寫原因／處置」「有備註」的月份，依月份排列（和表格編號同順序）；其他月份不列。
+def _enb_flag_items(months, values, exceed_flags, reasons, actions, notes=None):
+    """整理要顯示卡片的月份。回傳清單，每項含 k（列索引）、m、reason、action、note、exceed、kind、no。
+    kind：'x' 超出基線／'n' 有原因或處置／'b' 只有備註。編號依月份順序（表格由上往下讀）。"""
     _items = []
     for k, m in enumerate(months):
-        d = diff.get(str(m)) or diff.get(m) or {}
-        _r, _a = str(d.get("reason") or "").strip(), str(d.get("action") or "").strip()
-        if exceed_flags[k] or _r or _a:
-            _items.append({"k": k, "m": m, "reason": _r, "action": _a, "exceed": bool(exceed_flags[k])})
-    _no = {it["m"]: i + 1 for i, it in enumerate(_items)}
-    for it in _items:
-        it["no"] = _no[it["m"]]
-    _items.sort(key=lambda it: (not it["exceed"], it["k"]))
-    return _items, _no
+        _r = str(reasons[k] or "").strip() if k < len(reasons) else ""
+        _a = str(actions[k] or "").strip() if k < len(actions) else ""
+        _n = str(notes[k] or "").strip() if (notes and k < len(notes)) else ""
+        _x = bool(exceed_flags[k])
+        if _x or _r or _a or _n:
+            _items.append({"k": k, "m": m, "reason": _r, "action": _a, "note": _n, "exceed": _x,
+                           "kind": "x" if _x else ("n" if (_r or _a) else "b")})
+    for i, it in enumerate(_items):
+        it["no"] = i + 1
+    return _items   # M1：依月份排列（不再把超標月份排到最前面）
 
 
-def _enb_eq_table_html(df, ratio_col, cell_cls, month_no, exceed_months):
-    """縮小版數據表（字體比「版面格式設定」的能源基線表格字體小 2px、間距較窄）。
-    cell_cls：{列索引: 'x' 超標 / 'n' 有說明}；month_no：{列索引: 編號}。"""
+def _enb_diff_from_dict(months, diff):
+    """設備頁的差異分析是 {月份: {reason, action}}，轉成和單位產量耗能相同的兩個清單"""
+    _d = [diff.get(str(m)) or diff.get(m) or {} for m in months]
+    return [x.get("reason") or "" for x in _d], [x.get("action") or "" for x in _d]
+
+
+def _enb_eq_table_html(df, value_col, items):
+    """縮小版數據表（字體比「版面格式設定」的能源基線表格字體小 2px、間距較窄）。"""
     fmt = st.session_state.get("fmt", {})
     ff = fmt.get("font_family", "Noto Sans TC")
     fs = max(10, int(fmt.get("enb_table_size", 14)) - 2)
     align = fmt.get("enb_table_align", "center")
+    _by_row = {it["k"]: it for it in items}
     css = (f"<style>.eqt{{width:100%;border-collapse:collapse;font-size:{fs}px;font-family:'{ff}',sans-serif;margin-bottom:8px}}"
            ".eqt th{background:#1a3a5c;color:#fff;padding:6px 6px;text-align:center;font-weight:700;border:1px solid #334155;line-height:1.3;word-break:keep-all}"
            f".eqt td{{padding:5px 6px;text-align:{align};border:1px solid #e2e8f0;color:#1e293b;white-space:nowrap}}"
@@ -2368,64 +2376,86 @@ def _enb_eq_table_html(df, ratio_col, cell_cls, month_no, exceed_months):
            ".eqt td.eqn{background:#fff7e6 !important;color:#7c4a03}"
            ".eqno{display:inline-block;min-width:16px;height:16px;line-height:16px;border-radius:8px;font-size:11px;"
            "text-align:center;padding:0 4px;margin-left:4px;background:#fac775;color:#633806;font-weight:700}"
-           ".eqno.x{background:#e24b4a;color:#fff}</style>")
+           ".eqno.x{background:#e24b4a;color:#fff}.eqno.b{background:#b5d4f4;color:#0c447c}</style>")
     head = "".join(f"<th>{_html.escape(str(c))}</th>" for c in df.columns)
     body = ""
     for i, row in enumerate(df.itertuples(index=False)):
+        it = _by_row.get(i)
         tds = ""
         for c, v in zip(df.columns, row):
             txt = _html.escape(str(v))
-            if c == "月份" and i in month_no:
-                txt += f"<span class='eqno{' x' if i in exceed_months else ''}'>{month_no[i]}</span>"
-            cls = f" class='eq{cell_cls[i]}'" if (c == ratio_col and i in cell_cls) else ""
+            if c == "月份" and it:
+                txt += f"<span class='eqno {it['kind']}'>{it['no']}</span>"
+            cls = f" class='eq{it['kind']}'" if (c == value_col and it and it["kind"] in ("x", "n")) else ""
             tds += f"<td{cls}>{txt}</td>"
         body += f"<tr>{tds}</tr>"
     # 整段 HTML 不含換行，避免 Markdown 在空白行把 HTML 截斷
     return css + f"<div style='overflow-x:auto'><table class='eqt'><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>"
 
 
-def _enb_eq_cards_html(items, months, ratio, uppers, lowers, stds):
-    """右側差異分析：摘要列＋卡片。文字來自 Excel，一律跳脫 HTML，換行改成 <br>。"""
+def _enb_eq_cards_html(items, months, values, uppers, lowers, stds, fv=None, fb=None, fd=None,
+                       unit_sfx="", cmp_label="比標準", show_notes=False):
+    """右側差異分析：摘要列＋卡片。文字來自 Excel，一律跳脫 HTML，換行改成 <br>。
+    fv／fb／fd：比較值、基線上下限、超出量的數字格式；unit_sfx：比較值後面的單位（例如 " kWh"）。"""
+    fv = fv or (lambda x: f"{x:,.2f}")
+    fb = fb or fv
+    fd = fd or fv
     def _esc(t):
-        return _html.escape(t).replace("\r\n", "<br>").replace("\n", "<br>") if t else "—"
+        # Excel 儲存格裡的換行多半只是因為欄寬太窄（例如「夏季吹⏎冷氣」），卡片比較寬，換行反而把句子切斷：
+        # 前後都是中文字或全形標點時直接接起來，其他情況（例如「4/29⏎一二廠」）換成空格
+        if not t:
+            return "—"
+        t = re.sub(r"(?<=[\u3000-\u9fff\uff00-\uffef])\s*\n\s*(?=[\u3000-\u9fff\uff00-\uffef])", "", t)
+        t = re.sub(r"\s*\n\s*", " ", t)
+        return _html.escape(t)
+    def _row(lb, t):
+        return f"<div class='eqrw'><span class='eqlb'>{lb}</span><span>{_esc(t)}</span></div>"
     n_ex = sum(1 for it in items if it["exceed"])
     n_note = sum(1 for it in items if it["reason"] or it["action"])
     n_todo = sum(1 for it in items if it["exceed"] and not it["reason"])
+    n_memo = sum(1 for it in items if it["note"])
     css = ("<style>.eqsum{font-size:13px;padding:6px 10px;background:#f1f5f9;border-radius:6px;color:#334155;margin-bottom:8px}"
            ".eqcd{border:1px solid #e2e8f0;border-left:4px solid #ef9f27;padding:8px 10px;font-size:13px;margin-bottom:8px;line-height:1.6;color:#1e293b}"
-           ".eqcd.x{border-color:#e24b4a;border-left-color:#e24b4a}"
+           ".eqcd.x{border-color:#e24b4a;border-left-color:#e24b4a}.eqcd.b{border-left-color:#378add}"
            ".eqst{float:right;font-size:12px;padding:0 8px;border-radius:6px}"
            ".eqst.ok{background:#eaf3de;color:#27500a}.eqst.no{background:#fcebeb;color:#991b1b}"
            ".eqrw{display:flex;gap:6px}.eqlb{color:#64748b;flex:0 0 76px}"  # 文字換行時對齊在標籤右側
            ".eqnt{font-size:12px;color:#64748b;margin-top:4px}</style>")
     _r = lambda v: "#991b1b" if v else "#1e293b"
     out = (f"<div class='eqsum'>超出基線 <b style='color:{_r(n_ex)}'>{n_ex}</b> 個月　"
-           f"有說明 <b>{n_note}</b> 個月　待填寫 <b style='color:{_r(n_todo)}'>{n_todo}</b> 個月</div>")
+           f"有說明 <b>{n_note}</b> 個月　待填寫 <b style='color:{_r(n_todo)}'>{n_todo}</b> 個月"
+           + (f"　備註 <b>{n_memo}</b> 個月" if show_notes else "") + "</div>")
     for it in items:
         k = it["k"]
-        v, up, low, sd = ratio[k], uppers[k], lowers[k], stds[k]
+        v, up, low, sd = values[k], uppers[k], lowers[k], stds[k]
         if it["exceed"]:
             if v > up:
-                _pos = f"{v:,.2f}，高於上限 {up:,.2f}（+{v - up:,.2f}）"
+                _pos = f"{fv(v)}{unit_sfx}，高於上限 {fb(up)}（+{fd(v - up)}）"
             else:
-                _pos = f"{v:,.2f}，低於下限 {low:,.2f}（−{low - v:,.2f}）"
+                _pos = f"{fv(v)}{unit_sfx}，低於下限 {fb(low)}（−{fd(low - v)}）"
             if sd:
-                _pos += f"｜比標準 {(v - sd) / sd * 100:+.1f}%".replace("-", "−")
+                _pos += f"｜{cmp_label} {(v - sd) / sd * 100:+.1f}%".replace("-", "−")
             _pos = f"<span style='color:#991b1b'>{_pos}</span>"
         elif v is not None and up is not None and low is not None:
-            _pos = f"<span style='color:#64748b'>{v:,.2f}，在範圍內（{low:,.2f}～{up:,.2f}）</span>"
+            _pos = f"<span style='color:#64748b'>{fv(v)}{unit_sfx}，在範圍內（{fb(low)}～{fb(up)}）</span>"
         else:
             _pos = "<span style='color:#64748b'>本月尚無數據</span>"
-        _filled = bool(it["reason"]) if it["exceed"] else True
-        _st = "<span class='eqst ok'>已填寫</span>" if _filled else "<span class='eqst no'>待填寫</span>"
-        _no = f"<span class='eqno{' x' if it['exceed'] else ''}'>{it['no']}</span>"
-        out += (f"<div class='eqcd{' x' if it['exceed'] else ''}'><b>{it['m']}月</b>{_no}{_st}<br>{_pos}<br>"
-                f"<div class='eqrw'><span class='eqlb'>原因</span><span>{_esc(it['reason'])}</span></div>"
-                f"<div class='eqrw'><span class='eqlb'>預防／處置</span><span>{_esc(it['action'])}</span></div></div>")
+        if it["kind"] == "b":
+            _st = ""
+        elif it["exceed"] and not it["reason"]:
+            _st = "<span class='eqst no'>待填寫</span>"
+        else:
+            _st = "<span class='eqst ok'>已填寫</span>"
+        out += f"<div class='eqcd {it['kind']}'><b>{it['m']}月</b><span class='eqno {it['kind']}'>{it['no']}</span>{_st}<br>{_pos}"
+        if it["kind"] != "b":
+            out += _row("原因", it["reason"]) + _row("預防／處置", it["action"])
+        if it["note"]:
+            out += _row("備註", it["note"])
+        out += "</div>"
     # 底部說明：沒列出的月份
     _shown = {it["k"] for it in items}
-    _other = sum(1 for k in range(len(months)) if k not in _shown and ratio[k] is not None)
-    _empty = [f"{m}" for k, m in enumerate(months) if ratio[k] is None]
+    _other = sum(1 for k in range(len(months)) if k not in _shown and values[k] is not None)
+    _empty = [f"{m}" for k, m in enumerate(months) if values[k] is None]
     if not items:
         _nt = "全部月份都在範圍內，沒有差異說明。"
     else:
@@ -2435,6 +2465,35 @@ def _enb_eq_cards_html(items, months, ratio, uppers, lowers, stds):
     if _nt:
         out += f"<div class='eqnt'>{_nt}</div>"
     return css + out
+
+
+def _enb_diff_editor(prefix, ey, data, months, exceed_flags, mark_key):
+    """E1：修改模式下，在卡片下方「選月份 → 編輯原因／處置 → 儲存」。
+    預設停在第一個「超出基線但還沒填原因」的月份；沒有就停在第一個超標月份，再沒有就是 1 月。
+    儲存方式與舊版逐月展開清單相同：寫回 data、標記網頁修改、存檔。"""
+    reasons, actions = data["reason"], data["action"]
+    _todo = [k for k in range(len(months)) if exceed_flags[k] and not str(reasons[k] or "").strip()]
+    _exc = [k for k in range(len(months)) if exceed_flags[k]]
+    _default = (_todo or _exc or [0])[0]
+    def _lbl(k):
+        if exceed_flags[k]:
+            return f"{months[k]}月（🔴 超出基線{'，待填寫' if not str(reasons[k] or '').strip() else ''}）"
+        return f"{months[k]}月" + ("（已填寫）" if (str(reasons[k] or "").strip() or str(actions[k] or "").strip()) else "")
+    with st.container(border=True):
+        st.markdown("**✏️ 編輯差異分析**")
+        if _fl := st.session_state.pop(f"{prefix}_diff_flash", None):
+            st.success(_fl)
+        k = st.selectbox("月份", list(range(len(months))), index=_default, format_func=_lbl,
+                         key=f"{prefix}_diff_month_{ey}")
+        m = months[k]
+        r = st.text_area("原因", value=reasons[k] or "", key=f"{prefix}_reason_{ey}_{m}")
+        a = st.text_area("預防／處置", value=actions[k] or "", key=f"{prefix}_action_{ey}_{m}")
+        if st.button(f"💾 儲存 {m} 月差異分析", key=f"{prefix}_save_diff_{ey}_{m}"):
+            reasons[k], actions[k] = r, a
+            _enb_mark_edited(ey, mark_key)
+            save_enb(st.session_state["enb"])
+            st.session_state[f"{prefix}_diff_flash"] = f"✅ 已儲存 {m} 月差異分析"
+            st.rerun()
 
 
 def _enb_admin_box(item):
@@ -5515,30 +5574,22 @@ elif menu == "能源基線追蹤-單位產量耗能":
         "能源標準基線": [f"{v:,.1f}" if v is not None else "—" for v in enb_u["std"]],
         "基線調整上限": [f"{v:,.1f}" if v is not None else "—" for v in enb_u["adj_upper"]],
         "基線調整下限": [f"{v:,.1f}" if v is not None else "—" for v in enb_u["adj_lower"]],
-        "備註": enb_u["note"],
     })
-    centered_table(df_u, context="enb")
-
-    # ── 差異分析（逐月） ────────────────────────────────────
-    st.divider()
-    st.subheader("📋 差異分析")
-    for i, m in enumerate(MONTHS):
-        exceeded = exceed_flags[i]
-        warn = "　⚠️ 超出基線範圍，請填寫原因" if (exceeded and not enb_u["reason"][i]) else ""
-        icon = "🔴" if exceeded else "⚪"
-        with st.expander(f"{icon} {m}月{warn}", expanded=False):
-            if st.session_state["edit_mode"]:
-                r = st.text_area("原因", value=enb_u["reason"][i], key=f"eu_reason_{_ey}_{m}")
-                a = st.text_area("預防／處置", value=enb_u["action"][i], key=f"eu_action_{_ey}_{m}")
-                if st.button(f"💾 儲存 {m} 月差異分析", key=f"eu_save_diff_{_ey}_{m}"):
-                    enb_u["reason"][i], enb_u["action"][i] = r, a
-                    _enb_mark_edited(_ey, "monthly_unit")
-                    save_enb(st.session_state["enb"])
-                    st.success("✅ 已儲存！")
-                    st.rerun()
-            else:
-                st.markdown(f"**原因：** {enb_u['reason'][i] or '—'}")
-                st.markdown(f"**預防／處置：** {enb_u['action'][i] or '—'}")
+    # v3.10（D2-a＋U-B＋E1）：表格縮小放左邊（備註移到右邊卡片），差異分析改成右邊卡片；
+    # 修改模式時卡片下方有「編輯差異分析」（選月份編輯），取代原本 12 個月展開清單
+    enb_u.setdefault("note", [""] * 12)
+    _items = _enb_flag_items(MONTHS, intensity, exceed_flags, enb_u["reason"], enb_u["action"], enb_u["note"])
+    _tcol, _dcol = st.columns([60, 40], gap="medium")
+    with _tcol:
+        st.markdown("#### 📊 逐月數據")
+        st.markdown(_enb_eq_table_html(df_u, "單位能耗(kWh/噸)", _items), unsafe_allow_html=True)
+    with _dcol:
+        st.markdown("#### 📋 差異分析")
+        st.markdown(_enb_eq_cards_html(_items, MONTHS, intensity, enb_u["adj_upper"], enb_u["adj_lower"], enb_u["std"],
+                                       fb=lambda x: f"{x:,.1f}", cmp_label="比標準", show_notes=True),
+                    unsafe_allow_html=True)
+        if st.session_state["edit_mode"]:
+            _enb_diff_editor("eu", _ey, enb_u, MONTHS, exceed_flags, "monthly_unit")
     _enb_admin_box("unit")
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -5638,28 +5689,21 @@ elif menu == "能源基線追蹤-整廠用電量":
         "基線調整下限(kWh)": [f"{v:,.1f}" if v is not None else "—" for v in enb_p["adj_lower"]],
         "與調整上限差值(kWh)": [f"{v:,.1f}" if v is not None else "—" for v in diff],
     })
-    centered_table(df_p, context="enb")
-
-    # ── 差異分析（逐月） ────────────────────────────────────
-    st.divider()
-    st.subheader("📋 差異分析")
-    for i, m in enumerate(MONTHS):
-        exceeded = exceed_flags[i]
-        warn = "　⚠️ 超出基線範圍，請填寫原因" if (exceeded and not enb_p["reason"][i]) else ""
-        icon = "🔴" if exceeded else "⚪"
-        with st.expander(f"{icon} {m}月{warn}", expanded=False):
-            if st.session_state["edit_mode"]:
-                r = st.text_area("原因", value=enb_p["reason"][i], key=f"pl_reason_{_ey}_{m}")
-                a = st.text_area("預防／處置", value=enb_p["action"][i], key=f"pl_action_{_ey}_{m}")
-                if st.button(f"💾 儲存 {m} 月差異分析", key=f"pl_save_diff_{_ey}_{m}"):
-                    enb_p["reason"][i], enb_p["action"][i] = r, a
-                    _enb_mark_edited(_ey, "plant")
-                    save_enb(st.session_state["enb"])
-                    st.success("✅ 已儲存！")
-                    st.rerun()
-            else:
-                st.markdown(f"**原因：** {enb_p['reason'][i] or '—'}")
-                st.markdown(f"**預防／處置：** {enb_p['action'][i] or '—'}")
+    # v3.10（D2-a＋E1）：表格縮小放左邊，差異分析改成右邊卡片；比較值是「本年度整廠電量」，
+    # 「比上年度」以能源標準基線-上年度計算；修改模式時卡片下方有「編輯差異分析」
+    _items = _enb_flag_items(MONTHS, enb_p["actual"], exceed_flags, enb_p["reason"], enb_p["action"])
+    _tcol, _dcol = st.columns([63, 37], gap="medium")
+    with _tcol:
+        st.markdown("#### 📊 逐月數據")
+        st.markdown(_enb_eq_table_html(df_p, "本年度整廠電量(kWh)", _items), unsafe_allow_html=True)
+    with _dcol:
+        st.markdown("#### 📋 差異分析")
+        st.markdown(_enb_eq_cards_html(_items, MONTHS, enb_p["actual"], enb_p["adj_upper"], enb_p["adj_lower"],
+                                       enb_p["baseline_prev"], fv=lambda x: f"{x:,.0f}", fb=lambda x: f"{x:,.1f}",
+                                       fd=lambda x: f"{x:,.1f}", unit_sfx=" kWh", cmp_label="比上年度"),
+                    unsafe_allow_html=True)
+        if st.session_state["edit_mode"]:
+            _enb_diff_editor("pl", _ey, enb_p, MONTHS, exceed_flags, "plant")
     _enb_admin_box("plant")
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -5719,16 +5763,13 @@ elif menu in ("能源基線追蹤-大型攪拌機系統單位產量耗能", "能
         "基線調整下限": [f"{v:,.2f}" if v is not None else "—" for v in eq["adj_lower"]],
     })
     # v3.10（D2-a）：表格縮小放左邊，差異分析改成右邊卡片（只列超標或有說明的月份）
-    _diff = eq.get("diff", {}) or {}
-    _items, _mno = _enb_eq_flag_months(months, ratio, exceed_flags, _diff)
+    _rs, _as = _enb_diff_from_dict(months, eq.get("diff", {}) or {})
+    _items = _enb_flag_items(months, ratio, exceed_flags, _rs, _as)
     _ratio_col = _unit if len(_unit) < 30 else "比值"
-    _cell_cls = {it["k"]: ("x" if it["exceed"] else "n") for it in _items}
-    _row_no = {it["k"]: it["no"] for it in _items}
-    _ex_rows = {it["k"] for it in _items if it["exceed"]}
     _tcol, _dcol = st.columns([63, 37], gap="medium")
     with _tcol:
         st.markdown("#### 📊 逐月數據")
-        st.markdown(_enb_eq_table_html(df_e, _ratio_col, _cell_cls, _row_no, _ex_rows), unsafe_allow_html=True)
+        st.markdown(_enb_eq_table_html(df_e, _ratio_col, _items), unsafe_allow_html=True)
     with _dcol:
         st.markdown("#### 📋 差異分析")
         st.markdown(_enb_eq_cards_html(_items, months, ratio, eq["adj_upper"], eq["adj_lower"], eq["std"]),
