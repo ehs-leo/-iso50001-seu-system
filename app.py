@@ -4848,8 +4848,12 @@ elif "設備盤查" in menu:
         .st-key-eq_tbl div[data-testid="stButton"] button:hover {{ background:#eff6ff; }}
         .st-key-eq_tbl div[data-testid="stButton"] button:hover p {{ text-decoration:underline; }}
         .st-key-eq_tbl .eqloc {{ display:inline-block; padding:0 8px; border-radius:6px; background:#f1efe8; color:#444441; }}
+        .st-key-eq_tbl .eqkw {{ display:flex; align-items:center; gap:0.5em; text-align:left; }}
+        .st-key-eq_tbl .eqkw .eqbw {{ flex:1 1 auto; min-width:0; line-height:0; }}
+        .st-key-eq_tbl .eqkw .eqnum {{ flex:0 0 auto; min-width:4.2em; text-align:right; font-variant-numeric:tabular-nums; }}
         .st-key-eq_tbl .eqbar {{ display:inline-block; height:0.6em; border-radius:4px; background:#85b7eb;
             vertical-align:middle; margin-right:6px; }}
+        .st-key-eq_tbl .eqkw .eqbar {{ margin-right:0; max-width:100%; }}
         .st-key-eq_tbl .eqsc {{ display:inline-block; min-width:2.6em; border-radius:10px; padding:0 8px;
             background:#f1efe8; color:#444441; text-align:center; }}
         </style>
@@ -4881,8 +4885,11 @@ elif "設備盤查" in menu:
                             _loc = " ".join(f"{r.get('所在棟別', '') or ''} {r.get('所在樓層', '') or ''}".split())
                             txt = f"<span class='eqloc'>{_html.escape(_loc)}</span>" if _loc else ""
                         elif title == "年耗電(kWh)":
-                            _w = max(0.0, min(1.0, r["_kwh"] / _maxk)) * 4.5   # 長條最長 4.5em
-                            txt = f"<span class='eqbar' style='width:{_w:.2f}em'></span>{r['_kwh']:,.0f}"
+                            # K2：數字在前（固定寬度、靠右、等寬數字，千分位上下對齊），長條接在後面從固定起點畫
+                            # （長度＝佔滿格比例）；不受「版面格式設定」的表格對齊方式影響
+                            _w = max(0.0, min(1.0, r["_kwh"] / _maxk)) * 100
+                            txt = (f"<div class='eqkw'><span class='eqnum'>{r['_kwh']:,.0f}</span>"
+                                   f"<span class='eqbw'><span class='eqbar' style='width:{_w:.1f}%'></span></span></div>")
                         elif title == "評分":
                             txt = (f"<span class='eqsc' style='background:#E24B4A;color:#fff;font-weight:600'>{r['_sc']:.1f}</span>"
                                    if r["_sc"] >= 4.0 else f"<span class='eqsc'>{r['_sc']:.1f}</span>")
