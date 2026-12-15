@@ -4246,9 +4246,10 @@ def _render_equipment_detail(r, db_idx, loop_idx):
         cur = st.session_state["db"][db_idx]
         # v3.9：功率、數量、負載率、年運轉時數移到表單上方的「耗電量計算」區，改了就即時算出年耗電量；
         # 表單（其他欄位）按「儲存變更」時一起存檔
-        _calc = kwh_calc_block(cur, f"ed_{loop_idx}_{db_idx}")
+        _ek = f"ed_{loop_idx}_{db_idx}_n{st.session_state.get('_eq_dlg_nonce', 0)}"   # 每次開視窗都是新的一組輸入框
+        _calc = kwh_calc_block(cur, _ek)
         # v3.10（S2）：設備年份與 3 個自評項目移到表單外的「評分即時試算」區，改了就即時代入評分標準
-        _sp = score_preview_block(cur, f"ed_{loop_idx}_{db_idx}", _calc)
+        _sp = score_preview_block(cur, _ek, _calc)
         e_year, e_crit, e_freq, e_diff = _sp["year"], _sp["crit"], _sp["freq"], _sp["diff"]
         with st.form(f"ef_{loop_idx}_{db_idx}"):
             e1, e2, e3 = st.columns(3)
@@ -4333,7 +4334,7 @@ def _render_equipment_detail(r, db_idx, loop_idx):
         if st.session_state.get(_cp_flag):
             _src_name = " ".join(str(cur.get("設備名稱", "")).split())
             st.markdown(f"**📋 複製「{_src_name}（{cur.get('設備編號','')}）」為新設備**")
-            _cpc = kwh_calc_block(cur, f"cp_{loop_idx}_{db_idx}", title="⚡ 新設備的耗電量（預設同原設備，可先調整）")
+            _cpc = kwh_calc_block(cur, f"cp_{loop_idx}_{db_idx}_n{st.session_state.get('_eq_dlg_nonce', 0)}", title="⚡ 新設備的耗電量（預設同原設備，可先調整）")
             with st.form(f"cpf_{loop_idx}_{db_idx}"):
                 st.caption("其他欄位（含評分）原樣帶過去，只需要填新的設備編號；照片選填，也可以建立後再補。")
                 cp_code = st.text_input("新設備編號 *", key=f"cp_code_{loop_idx}_{db_idx}")
@@ -4901,6 +4902,10 @@ elif "設備盤查" in menu:
 
         if clicked:
             r0, idx0 = clicked
+            # v3.10 修正：每次「點設備名稱打開視窗」都換一個新編號，視窗內耗電量計算／評分試算的輸入框
+            # 會用全新的 key，一定從資料重新帶入初值，不會沿用 Streamlit 留下的舊狀態（曾出現輸入框空白、
+            # 年份 1980、滑桿 1 分）。視窗內的操作只重跑視窗本身，不會經過這裡，所以打到一半的內容不受影響。
+            st.session_state["_eq_dlg_nonce"] = st.session_state.get("_eq_dlg_nonce", 0) + 1
 
             @st.dialog(f"📋 {' '.join(str(r0.get('設備名稱','') or '').split())}（{' '.join(str(r0.get('設備編號','') or '').split())}）", width="large", on_dismiss="rerun")
             def _detail_dialog():
