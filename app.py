@@ -141,6 +141,9 @@ st.markdown("""
 <style>
   [data-testid="stSidebar"] { background:#1a3a5c !important; }
   [data-testid="stSidebar"] * { color:#e2e8f0 !important; }
+  /* v3.10（W1）：上一行把側邊欄所有文字染成淺灰（深藍底才看得清楚），連白色輸入框裡的密碼點點也變淺灰、
+     不好辨識。輸入框裡的文字（含按「👁」顯示的明碼）改回黑色；標題、說明、按鈕不受影響 */
+  [data-testid="stSidebar"] input { color:#111827 !important; -webkit-text-fill-color:#111827 !important; caret-color:#111827; }
   [data-testid="stSidebar"] .stButton button {
     background:#2563a8; color:#fff; border-radius:8px; border:none; width:100%;
   }
