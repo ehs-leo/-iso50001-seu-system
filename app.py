@@ -2168,6 +2168,120 @@ def _enb_pull_cloud():
     except Exception:
         return None
 
+# ── 年度用電（v3.10，儀表板用）：從評估表「表8.用電度數統計」匯入各年度、各廠區每月用電 ──
+# 資料格式：{"years": {"2025": {"plants": {"一二廠": [12 個月 kWh], ...}, "months": 12}}, "floor_area": 12378.27,
+#            "updated_at": "...", "source": "檔名"}
+# 存本地 plant_power.json，並整份同步到雲端 app_meta（key＝plant_power；app_meta 本來就是 key／value，不用新增資料表）。
+PLANT_POWER_JSON = "plant_power.json"
+
+def load_plant_power():
+    """順序：本地存檔 → 雲端 app_meta（plant_power）→ None（沒匯入過，儀表板維持原本畫面）"""
+    if os.path.exists(PLANT_POWER_JSON):
+        try:
+            with open(PLANT_POWER_JSON, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    sb = get_supabase_client()
+    if sb:
+        try:
+            rows = sb.table("app_meta").select("value").eq("key", "plant_power").execute().data or []
+            if rows and rows[0].get("value"):
+                data = json.loads(rows[0]["value"])
+                try:
+                    with open(PLANT_POWER_JSON, "w", encoding="utf-8") as f:
+                        json.dump(data, f, ensure_ascii=False)
+                except Exception:
+                    pass
+                return data
+        except Exception:
+            pass
+    return None
+
+def save_plant_power(data):
+    """存本地並同步雲端，回傳 (是否已存到雲端, 錯誤訊息)"""
+    with open(PLANT_POWER_JSON, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    sb = get_supabase_client()
+    if not sb:
+        return False, "尚未設定 Supabase"
+    try:
+        sb.table("app_meta").upsert({"key": "plant_power", "value": json.dumps(data, ensure_ascii=False),
+                                     "updated_at": datetime.now().isoformat()}, on_conflict="key").execute()
+        return True, None
+    except Exception as e:
+        return False, f"{type(e).__name__}：{str(e)[:150]}"
+
+def parse_plant_power_workbook(file_bytes):
+    """讀評估表 Excel：「用電度數統計」工作表 → 各年度、各廠區每月實際用電（台電端用電＋太陽能發電－太陽能售電）；
+    「基本資料表」→ 樓地板面積（取該列最右邊的數字）。不靠固定儲存格位置：
+    年度區塊以「XXXX年全廠用電量」標題分段，欄位以表頭列的「廠別」「用電來源」「XXXX/N月」文字找。
+    「全廠實際用電」「全廠每月總和」等小計列不讀，避免重複計算。回傳 (結果 dict, 錯誤訊息)。"""
+    import openpyxl
+    try:
+        wb = openpyxl.load_workbook(BytesIO(file_bytes), data_only=True, read_only=True)
+    except Exception as e:
+        return None, f"無法開啟 Excel：{type(e).__name__}"
+    sh = next((n for n in wb.sheetnames if "用電度數統計" in n), None)
+    if not sh:
+        return None, "找不到「用電度數統計」工作表（評估表的表8）"
+    _num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+    years, warns = {}, []
+    yr, cols, plant = None, None, None
+    for row in wb[sh].iter_rows(values_only=True):
+        cells = [("" if c is None else str(c).strip()) for c in row]
+        _t = next((c for c in cells if re.fullmatch(r"\d{4}年全廠用電量", c.replace(" ", ""))), None)
+        if _t:                                            # 新的年度區塊
+            yr, cols, plant = _t[:4], None, None
+            years[yr] = {}
+            continue
+        if yr is None:
+            continue
+        if "廠別" in cells and "用電來源" in cells:       # 表頭列：記下欄位位置
+            mcol = {}
+            for i, c in enumerate(cells):
+                m = re.fullmatch(r"(\d{4})/(\d{1,2})月", c.replace(" ", ""))
+                if m and 1 <= int(m.group(2)) <= 12:
+                    mcol[int(m.group(2))] = i
+            cols = {"plant": cells.index("廠別"), "src": cells.index("用電來源"), "m": mcol}
+            continue
+        if not cols:
+            continue
+        _p, _s = cells[cols["plant"]], cells[cols["src"]]
+        if _p:
+            plant = _p
+        sign = {"台電端用電": 1, "太陽能發電": 1, "太陽能售電": -1}.get(_s)
+        if not plant or sign is None:
+            continue
+        arr = years[yr].setdefault(plant, [0.0] * 12)
+        for mo, ci in cols["m"].items():
+            arr[mo - 1] += sign * _num(row[ci] if ci < len(row) else None)
+    out = {}
+    for y, plants in years.items():
+        if not plants:
+            continue
+        tot = [sum(v[i] for v in plants.values()) for i in range(12)]
+        months = max([i + 1 for i in range(12) if tot[i] > 0], default=0)
+        if months == 0:
+            continue
+        out[y] = {"plants": {p: [round(v, 2) for v in arr] for p, arr in plants.items()}, "months": months}
+        if months < 12:
+            warns.append(f"{y} 年只有 1–{months} 月的資料（年度進行中）")
+    if not out:
+        return None, "「用電度數統計」裡讀不到任何年度的用電數字"
+    floor = None
+    bs = next((n for n in wb.sheetnames if "基本資料表" in n), None)
+    if bs:
+        for row in wb[bs].iter_rows(values_only=True):
+            if any(isinstance(c, str) and "樓地板面積" in c and "平方公尺" in c for c in row):
+                nums = [c for c in row if isinstance(c, (int, float)) and not isinstance(c, bool) and c > 0]
+                if nums:
+                    floor = float(nums[-1])
+                break
+    if floor is None:
+        warns.append("基本資料表裡找不到樓地板面積，EUI 會沿用程式內的 12,378.27 ㎡")
+    return {"years": out, "floor_area": floor, "warnings": warns}, None
+
 # ── 原始 Excel 保存（v3.8）：原封不動存到 Supabase Storage 私有空間 enb-files，下載時送出同一份檔案並比對 MD5 ──
 ENB_BUCKET = "enb-files"
 ENB_LOCAL_DIR = "enb_files"
@@ -3341,6 +3455,8 @@ if "enb" not in st.session_state:
         except Exception:
             pass
     st.session_state["enb"] = _enb0
+if "plant_power" not in st.session_state:
+    st.session_state["plant_power"] = load_plant_power()   # v3.10：儀表板年度用電（沒匯入過為 None）
 _SB_FAST_MODE = False  # 啟動載入結束，之後的 Supabase 操作回到一般連線
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -4404,6 +4520,133 @@ def _render_equipment_detail(r, db_idx, loop_idx):
                     _rerun_detail()
 
 
+def _dash_year_view(pp, years, rows, inv_kwh, n_a):
+    """v3.10：儀表板上半部（依年份切換）。資料來自 plant_power（評估表表8 匯入）：
+    年份切換 → 主要指標卡片（全廠總用電＋較前一年同期、EUI、覆蓋率、已盤查設備）→ 每月用電（依廠區堆疊＋前一年同月虛線）
+    → 各廠區占比（環形圖）＋歷年用電總覽（點長條也能切換年份）。年度未滿 12 個月時：總用電與 EUI 為累計值，
+    較前一年用同期月份比較，覆蓋率不計算。顏色固定跟著廠區（不隨排序變動），三色為色弱可辨識的組合。"""
+    _PC = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#6a4ce2"]
+    Y = years
+    floor = pp.get("floor_area") or FLOOR_AREA
+    def _plants(y):
+        return list((pp["years"][y].get("plants") or {}).keys())
+    all_plants = []
+    for y in Y:
+        for p_ in _plants(y):
+            if p_ not in all_plants:
+                all_plants.append(p_)
+    pcol = {p_: _PC[i % len(_PC)] for i, p_ in enumerate(all_plants)}
+    def _tot(y):
+        pl = pp["years"][y]["plants"]
+        return [sum(v[i] for v in pl.values()) for i in range(12)]
+    def _mos(y):
+        return int(pp["years"][y].get("months") or 12)
+    def _yoy(y):
+        i = Y.index(y)
+        if i == 0 or str(int(y) - 1) not in Y:
+            return None
+        py, m = str(int(y) - 1), _mos(y)
+        pv = sum(_tot(py)[:m])
+        return ((sum(_tot(y)[:m]) - pv) / pv * 100 if pv else None), py, m
+    _lbl = lambda y: f"{y}（1–{_mos(y)}月）" if _mos(y) < 12 else y
+
+    # 「歷年用電總覽」點長條 → 切換年份：要在年份選單建立之前改它的值（Streamlit 不允許建立後再改）
+    _ev = st.session_state.get("dash_yr_chart")
+    try:
+        _pts = (_ev or {}).get("selection", {}).get("points", [])
+    except Exception:
+        _pts = []
+    if _pts:
+        _sel = str(_pts[0].get("customdata", [None])[0] if isinstance(_pts[0].get("customdata"), list) else _pts[0].get("customdata") or "")
+        if _sel in Y and st.session_state.get("_dash_yr_seen") != _sel:
+            st.session_state["dash_year"] = _sel
+        st.session_state["_dash_yr_seen"] = _sel
+    if st.session_state.get("dash_year") not in Y:
+        st.session_state["dash_year"] = Y[-1]
+
+    h1, h2 = st.columns([3, 2], vertical_alignment="center")
+    h1.markdown("<div style='font-size:20px;font-weight:700;color:#1a3a5c'>📊 全廠能耗儀表板</div>", unsafe_allow_html=True)
+    with h2:
+        y = st.segmented_control("年份", Y, format_func=_lbl, key="dash_year", label_visibility="collapsed") or Y[-1]
+    st.caption("年度用電：評估表「表8.用電度數統計」（台電端用電＋太陽能發電－太陽能售電）｜設備數、各系統：目前設備盤查")
+
+    t = sum(_tot(y)); m = _mos(y); o = _yoy(y)
+    _card = ("border:1px solid #e8edf3;border-radius:12px;padding:12px 14px;background:#fff;min-height:158px;box-sizing:border-box")
+    c1, c2, c3, c4 = st.columns([1.35, 1, 1, 1])
+    _chip = ""
+    if o and o[0] is not None:
+        _dn = o[0] < 0
+        _chip = (f"<span style='display:inline-block;font-size:12px;padding:1px 10px;border-radius:10px;margin-top:6px;"
+                 f"background:{'#EAF3DE' if _dn else '#FCEBEB'};color:{'#27500A' if _dn else '#791F1F'}'>"
+                 f"{'▼' if _dn else '▲'} {abs(o[0]):.1f}%　較 {o[1]} 年{'同期' if m < 12 else ''}</span>")
+    _mx = max(sum(_tot(x)) for x in Y) or 1
+    _spark = "".join(
+        f"<div style='flex:1;text-align:center'><div style='height:42px;display:flex;align-items:flex-end;justify-content:center'>"
+        f"<div title='{x}：{sum(_tot(x)):,.0f} kWh' style='width:60%;max-width:26px;height:{max(4, sum(_tot(x)) / _mx * 42):.0f}px;"
+        f"border-radius:3px 3px 0 0;background:{'#1a3a5c' if x == y else '#cbd5e1'}'></div></div>"
+        f"<div style='font-size:11px;color:#64748b'>{x}</div></div>" for x in Y)
+    c1.markdown(f"<div style='{_card}'><div style='font-size:12px;color:#666'>{y} 年全廠實際總用電"
+                f"{'（1–' + str(m) + ' 月累計）' if m < 12 else ''} · kWh</div>"
+                f"<div style='font-size:30px;font-weight:700;color:#1a3a5c;line-height:1.15'>{t:,.0f}</div>{_chip}"
+                f"<div style='display:flex;gap:4px;margin-top:8px'>{_spark}</div></div>", unsafe_allow_html=True)
+    _v = "font-size:22px;font-weight:700;color:#1a3a5c"
+    c2.markdown(f"<div style='{_card}'><div style='font-size:12px;color:#666'>EUI 能源強度</div>"
+                f"<div style='{_v}'>{t / floor:,.1f}{'＊' if m < 12 else ''}</div>"
+                f"<div style='font-size:12px;color:#666'>度/㎡·年（樓地板 {floor:,.0f} ㎡）</div></div>", unsafe_allow_html=True)
+    c3.markdown(f"<div style='{_card}'><div style='font-size:12px;color:#666'>盤查耗電覆蓋率</div>"
+                f"<div style='{_v}'>{'—' if m < 12 else f'{inv_kwh / t * 100:.1f}%'}</div>"
+                f"<div style='font-size:12px;color:#666'>{'年度結束後計算' if m < 12 else f'盤查 {inv_kwh:,.0f} ÷ 實際用電'}</div></div>",
+                unsafe_allow_html=True)
+    c4.markdown(f"<div style='{_card}'><div style='font-size:12px;color:#666'>已盤查設備</div>"
+                f"<div style='{_v}'>{len(rows)} <span style='font-size:13px;color:#666;font-weight:400'>台</span></div>"
+                f"<div style='font-size:13px;color:#BA7517;font-weight:600'>A 級 {n_a} 台</div></div>", unsafe_allow_html=True)
+    if m < 12:
+        st.caption(f"＊ {y} 年只有 1–{m} 月：總用電、EUI 為累計值；較前一年用同期 1–{m} 月比較；覆蓋率等年度結束才計算。")
+
+    # 每月用電：依廠區堆疊，前一年同月全廠用電畫成灰色虛線（同一個 kWh 軸）
+    MO = [f"{i + 1}月" for i in range(12)]
+    pl = pp["years"][y]["plants"]
+    fig = go.Figure()
+    for p_ in _plants(y):
+        fig.add_bar(x=MO, y=[v if v else None for v in pl[p_]], name=p_, marker_color=pcol[p_],
+                    marker_line=dict(color="#ffffff", width=1.5),
+                    hovertemplate=f"{p_}：%{{y:,.0f}} kWh<extra></extra>")
+    if o:
+        fig.add_scatter(x=MO, y=_tot(o[1]), name=f"{o[1]} 年全廠", mode="lines+markers",
+                        line=dict(color="#9ca3af", width=2, dash="dash"), marker=dict(size=6),
+                        hovertemplate=f"{o[1]} 年全廠：%{{y:,.0f}} kWh<extra></extra>")
+    fig.update_layout(barmode="stack", height=360, margin=dict(t=40, b=10, l=10, r=10), hovermode="x unified",
+                      title=dict(text=f"每月用電（kWh）{'　灰色虛線＝' + o[1] + ' 年同月' if o else ''}", x=0, font=dict(size=15, color="#1a3a5c")),
+                      plot_bgcolor="white", paper_bgcolor="white", bargap=0.35,
+                      legend=dict(orientation="h", yanchor="top", y=-0.08, xanchor="center", x=0.5, traceorder="normal"),
+                      yaxis=dict(tickformat=",", gridcolor="#eef2f6"), xaxis=dict(showgrid=False))
+    st.plotly_chart(fig, use_container_width=True, key="dash_month_chart")
+
+    d1, d2 = st.columns(2)
+    with d1:
+        _pv = [sum(pl[p_]) for p_ in _plants(y)]
+        fp = go.Figure(go.Pie(labels=_plants(y), values=_pv, hole=0.62, sort=False,
+                              marker=dict(colors=[pcol[p_] for p_ in _plants(y)], line=dict(color="#ffffff", width=2)),
+                              textinfo="percent", hovertemplate="<b>%{label}</b><br>%{value:,.0f} kWh<br>%{percent}<extra></extra>"))
+        fp.update_layout(height=340, margin=dict(t=40, b=10, l=10, r=10),
+                         title=dict(text="各廠區用電占比", x=0, font=dict(size=15, color="#1a3a5c")),
+                         annotations=[dict(text=f"全廠<br><b>{t:,.0f}</b>", showarrow=False, font=dict(size=14, color="#1a3a5c"))],
+                         legend=dict(orientation="h", yanchor="top", y=-0.02, xanchor="center", x=0.5))
+        st.plotly_chart(fp, use_container_width=True, key="dash_plant_pie")
+    with d2:
+        _yt = [sum(_tot(x)) for x in Y]
+        fy = go.Figure(go.Bar(x=[_lbl(x) for x in Y], y=_yt, customdata=Y,
+                              marker_color=["#1a3a5c" if x == y else "#cbd5e1" for x in Y],
+                              text=[f"{v:,.0f}" for v in _yt], textposition="outside", width=0.5,
+                              hovertemplate="%{x}<br>全廠 %{y:,.0f} kWh<extra></extra>"))
+        fy.update_layout(height=340, margin=dict(t=40, b=10, l=10, r=10),
+                         title=dict(text="歷年用電總覽（點長條切換年份）", x=0, font=dict(size=15, color="#1a3a5c")),
+                         plot_bgcolor="white", paper_bgcolor="white", clickmode="event+select",
+                         yaxis=dict(tickformat=",", gridcolor="#eef2f6", range=[0, max(_yt) * 1.15]),
+                         xaxis=dict(showgrid=False, type="category"))   # 年份當分類，不要被當成數字座標
+        st.plotly_chart(fy, use_container_width=True, key="dash_yr_chart", on_select="rerun", selection_mode="points")
+    st.markdown("<br>", unsafe_allow_html=True)
+
 if "儀表板" in menu:
     rows = all_calc()
 
@@ -4416,37 +4659,43 @@ if "儀表板" in menu:
     cov     = round(tot_kwh / TOTAL_KWH * 100, 1) if TOTAL_KWH else 0
     eui     = round(TOTAL_KWH / FLOOR_AREA, 2)
 
-    # KPI 卡片 第一列
-    k1, k2, k3 = st.columns(3)
-    for col, val, lbl, color in [
-        (k1, f"{TOTAL_KWH:,}", "全廠年實際總用電 (kWh)", "#1a3a5c"),
-        (k2, str(eui),          "EUI 能源強度 (度/㎡·年)", "#2563a8"),
-        (k3, str(len(rows)),    "已盤查設備總數（台）",    "#00c896"),
-    ]:
-        _fs = st.session_state.get("fmt",{}).get("dash_title_size", 28)
-        _ff = st.session_state.get("fmt",{}).get("font_family","Noto Sans TC")
-        col.markdown(
-            f'<div class="kpi" style="text-align:center;font-family:{_ff}">' +
-            f'<div class="kpi-v" style="color:{color};font-size:{_fs}px">{val}</div>' +
-            f'<div class="kpi-l" style="font-size:{max(10,int(_fs*0.4))}px">{lbl}</div></div>',
-            unsafe_allow_html=True
-        )
-    st.markdown("<div style='margin:8px 0'></div>", unsafe_allow_html=True)
-    # KPI 卡片 第二列
-    k4, k5, k6 = st.columns(3)
-    for col, val, lbl, color in [
-        (k4, str(tot_a),  "A 級重大耗能設備（台）", "#f59e0b"),
-        (k5, f"{cov}%",   "盤查耗電覆蓋率（估算）", "#8b5cf6"),
-        (k6, f"{FLOOR_AREA:,.0f} ㎡", "廠區樓地板面積",    "#64748b"),
-    ]:
-        _fs = st.session_state.get("fmt",{}).get("dash_title_size", 28)
-        _ff = st.session_state.get("fmt",{}).get("font_family","Noto Sans TC")
-        col.markdown(
-            f'<div class="kpi" style="text-align:center;font-family:{_ff}">' +
-            f'<div class="kpi-v" style="color:{color};font-size:{_fs}px">{val}</div>' +
-            f'<div class="kpi-l" style="font-size:{max(10,int(_fs*0.4))}px">{lbl}</div></div>',
-            unsafe_allow_html=True
-        )
+    _pp = st.session_state.get("plant_power") or {}
+    _pp_years = sorted((_pp.get("years") or {}).keys())
+    if _pp_years:
+        _dash_year_view(_pp, _pp_years, rows, tot_kwh, tot_a)
+    else:
+        # 還沒匯入年度用電（能源基線資料管理頁）：維持原本的 6 張 KPI 卡片
+        # KPI 卡片 第一列
+        k1, k2, k3 = st.columns(3)
+        for col, val, lbl, color in [
+            (k1, f"{TOTAL_KWH:,}", "全廠年實際總用電 (kWh)", "#1a3a5c"),
+            (k2, str(eui),          "EUI 能源強度 (度/㎡·年)", "#2563a8"),
+            (k3, str(len(rows)),    "已盤查設備總數（台）",    "#00c896"),
+        ]:
+            _fs = st.session_state.get("fmt",{}).get("dash_title_size", 28)
+            _ff = st.session_state.get("fmt",{}).get("font_family","Noto Sans TC")
+            col.markdown(
+                f'<div class="kpi" style="text-align:center;font-family:{_ff}">' +
+                f'<div class="kpi-v" style="color:{color};font-size:{_fs}px">{val}</div>' +
+                f'<div class="kpi-l" style="font-size:{max(10,int(_fs*0.4))}px">{lbl}</div></div>',
+                unsafe_allow_html=True
+            )
+        st.markdown("<div style='margin:8px 0'></div>", unsafe_allow_html=True)
+        # KPI 卡片 第二列
+        k4, k5, k6 = st.columns(3)
+        for col, val, lbl, color in [
+            (k4, str(tot_a),  "A 級重大耗能設備（台）", "#f59e0b"),
+            (k5, f"{cov}%",   "盤查耗電覆蓋率（估算）", "#8b5cf6"),
+            (k6, f"{FLOOR_AREA:,.0f} ㎡", "廠區樓地板面積",    "#64748b"),
+        ]:
+            _fs = st.session_state.get("fmt",{}).get("dash_title_size", 28)
+            _ff = st.session_state.get("fmt",{}).get("font_family","Noto Sans TC")
+            col.markdown(
+                f'<div class="kpi" style="text-align:center;font-family:{_ff}">' +
+                f'<div class="kpi-v" style="color:{color};font-size:{_fs}px">{val}</div>' +
+                f'<div class="kpi-l" style="font-size:{max(10,int(_fs*0.4))}px">{lbl}</div></div>',
+                unsafe_allow_html=True
+            )
     st.markdown("<br>", unsafe_allow_html=True)
 
     # 系統彙總
@@ -4470,6 +4719,11 @@ if "儀表板" in menu:
         if v["kwh"] > 0   # ← 只顯示有耗電量的系統
     ])
 
+    if _pp_years:
+        # v3.10：年度用電已改成依年份切換；下面的各系統圖表仍依目前設備盤查計算，標示清楚避免誤會
+        st.markdown("<div style='font-size:15px;font-weight:600;color:#1a3a5c;margin-top:6px'>各系統用電　"
+                    "<span style='font-size:12px;font-weight:400;color:#854F0B;background:#FAEEDA;border-radius:6px;"
+                    "padding:1px 8px'>依目前設備盤查，不隨年度變動</span></div>", unsafe_allow_html=True)
     ch1, ch2 = st.columns([1, 1])
     with ch1:
         if len(df_sys) > 0:
@@ -6087,6 +6341,75 @@ elif menu == "能源基線資料管理":
                 _sheet = st.selectbox("工作表", _xls.sheet_names, key="enb_view_sheet")
                 _df = pd.read_excel(_xls, sheet_name=_sheet, header=None).dropna(how="all").dropna(axis=1, how="all")
                 st.dataframe(_df.astype(str).replace({"nan": "", "None": ""}), hide_index=True, use_container_width=True)
+
+    # ── 5. 年度用電（v3.10，全廠能耗儀表板用）──
+    st.divider()
+    st.markdown("#### 📊 年度用電（全廠能耗儀表板）")
+    st.caption("上傳「重大能源使用設備評估表」Excel：只讀「表8.用電度數統計」（各年度、各廠區每月用電）與「表1、基本資料表」"
+               "（樓地板面積）。匯入後，全廠能耗儀表板可依年份切換。勾選的年度會整年取代，沒勾的年度保留。")
+    if _ppf := st.session_state.pop("pp_flash", None):
+        st.success(_ppf)
+    _pp = st.session_state.get("plant_power") or {}
+    _ppy = _pp.get("years") or {}
+    if _ppy:
+        _r = []
+        for _y in sorted(_ppy):
+            _pl = _ppy[_y]["plants"]
+            _d = {"年度": _y, "月份": f"1–{_ppy[_y]['months']} 月"}
+            _d.update({k: f"{sum(v):,.0f}" for k, v in _pl.items()})
+            _d["全廠合計(kWh)"] = f"{sum(sum(v) for v in _pl.values()):,.0f}"
+            _r.append(_d)
+        st.dataframe(pd.DataFrame(_r), hide_index=True, use_container_width=True)
+        st.caption(f"樓地板面積 {(_pp.get('floor_area') or FLOOR_AREA):,.2f} ㎡｜最後匯入 {_pp.get('updated_at', '—')}｜來源 {_pp.get('source', '—')}")
+    else:
+        st.info("尚未匯入年度用電；全廠能耗儀表板目前維持原本的畫面。")
+    if not st.session_state["edit_mode"]:
+        st.info("請切換至「✏️ 修改模式」才能上傳。")
+    else:
+        _pup = st.file_uploader("選擇評估表 Excel（.xlsx）", type=["xlsx"],
+                                key=f"pp_upload_{st.session_state.get('pp_up_ver', 0)}")
+        if _pup is not None:
+            _pb = _pup.getvalue()
+            _pmd5 = hashlib.md5(_pb).hexdigest()
+            _ppc = st.session_state.get("pp_parse")
+            if not _ppc or _ppc[0] != _pmd5:
+                _ppc = (_pmd5,) + parse_plant_power_workbook(_pb)
+                st.session_state["pp_parse"] = _ppc
+            _pres, _perr = _ppc[1], _ppc[2]
+            if _perr:
+                st.error(f"❌ {_perr}")
+            else:
+                for _w in _pres["warnings"]:
+                    st.warning(f"⚠️ {_w}")
+                _dr = []
+                for _y in sorted(_pres["years"]):
+                    _pl = _pres["years"][_y]["plants"]
+                    _d = {"年度": _y, "月份": f"1–{_pres['years'][_y]['months']} 月"}
+                    _d.update({k: f"{sum(v):,.0f}" for k, v in _pl.items()})
+                    _d["全廠合計(kWh)"] = f"{sum(sum(v) for v in _pl.values()):,.0f}"
+                    _d["網頁上已有"] = "是（會取代）" if _y in _ppy else "否（新增）"
+                    _dr.append(_d)
+                _fa = f"{_pres['floor_area']:,.2f} ㎡" if _pres["floor_area"] else "找不到，沿用目前值"
+                st.markdown(f"**偵測結果**（樓地板面積：{_fa}）")
+                st.dataframe(pd.DataFrame(_dr), hide_index=True, use_container_width=True)
+                _pick = st.multiselect("要匯入的年度", sorted(_pres["years"]), default=sorted(_pres["years"]), key="pp_pick")
+                if st.button("✅ 匯入勾選的年度", type="primary", disabled=not _pick, key="pp_import"):
+                    _new = dict(_pp) if _pp else {}
+                    _new["years"] = dict(_ppy)
+                    for _y in _pick:
+                        _new["years"][_y] = _pres["years"][_y]
+                    if _pres["floor_area"]:
+                        _new["floor_area"] = _pres["floor_area"]
+                    _new["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+                    _new["source"] = _pup.name
+                    _ok, _e = save_plant_power(_new)
+                    st.session_state["plant_power"] = _new
+                    log_activity("年度用電匯入", f"{_pup.name}；年度：{'、'.join(_pick)}")
+                    st.session_state["pp_flash"] = (f"✅ 已匯入 {'、'.join(_pick)} 年的年度用電"
+                                                    + ("（已同步到雲端）" if _ok else f"（⚠️ 只存在伺服器，未同步到雲端：{_e}）"))
+                    st.session_state.pop("pp_parse", None)
+                    st.session_state["pp_up_ver"] = st.session_state.get("pp_up_ver", 0) + 1
+                    st.rerun()
 
 # ─────────────────────────────────────────────────────────────────────────────
 # ── 頁面四：從 Excel 重新載入
