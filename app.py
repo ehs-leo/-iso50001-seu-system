@@ -4520,6 +4520,20 @@ def _render_equipment_detail(r, db_idx, loop_idx):
                     _rerun_detail()
 
 
+# v3.10（S2）：儀表板每個圖表放進一張有邊框的卡片，卡片頂端是淺灰標題列；所有區塊標題統一 16px 粗體深藍。
+# 標題大小固定 16px，不跟「版面格式設定」的儀表板標題大小（雲端存的是舊預設 28px，會讓全部標題變很大）。
+DASH_CARD_CSS = """<style>
+.dash-card-h { font-size:16px; font-weight:700; color:#1a3a5c; background:#f8fafc; border-bottom:1px solid #eef2f6;
+  margin:-1rem -1rem 0.6rem -1rem; padding:10px 16px; border-radius:0.5rem 0.5rem 0 0; }
+div[data-testid="stExpander"] summary p { font-size:16px !important; font-weight:700; color:#1a3a5c; }
+</style>"""
+
+def _dash_card(title):
+    """回傳一個有邊框的容器（卡片），頂端放標題列；用法：with _dash_card("每月用電 (kWh)"): ..."""
+    c = st.container(border=True)
+    c.markdown(f"<div class='dash-card-h'>{_html.escape(title)}</div>", unsafe_allow_html=True)
+    return c
+
 def _rows_for_year(rows, year):
     """v3.10：依設備啟用年份（設備年份）篩選：只納入「設備年份 ≤ year」的設備。
     沒填或填錯設備年份的設備視為很早就有，每一年都計入（使用者選 a），回傳 (篩選後清單, 未填年份台數)。
@@ -4622,40 +4636,38 @@ def _dash_year_view(pp, years, rows):
         fig.add_scatter(x=MO, y=_tot(o[1]), name=f"{o[1]} 年全廠", mode="lines+markers",
                         line=dict(color="#9ca3af", width=2, dash="dash"), marker=dict(size=6),
                         hovertemplate=f"{o[1]} 年全廠：%{{y:,.0f}} kWh<extra></extra>")
-    fig.update_layout(barmode="stack", height=360, margin=dict(t=40, b=10, l=10, r=10), hovermode="x unified",
-                      title=dict(text="每月用電 (kWh)", x=0, font=dict(size=15, color="#1a3a5c")),
+    fig.update_layout(barmode="stack", height=340, margin=dict(t=10, b=10, l=10, r=10), hovermode="x unified",
                       plot_bgcolor="white", paper_bgcolor="white", bargap=0.35,
                       legend=dict(orientation="h", yanchor="top", y=-0.08, xanchor="center", x=0.5, traceorder="normal"),
                       yaxis=dict(tickformat=",", gridcolor="#eef2f6"), xaxis=dict(showgrid=False))
-    st.plotly_chart(fig, use_container_width=True, key="dash_month_chart")
+    with _dash_card("每月用電 (kWh)"):
+        st.plotly_chart(fig, use_container_width=True, key="dash_month_chart")
 
     d1, d2 = st.columns(2)
-    with d1:
+    with d1, _dash_card("各廠區用電占比"):
         _pv = [sum(pl[p_]) for p_ in _plants(y)]
         fp = go.Figure(go.Pie(labels=_plants(y), values=_pv, hole=0.62, sort=False,
                               marker=dict(colors=[pcol[p_] for p_ in _plants(y)], line=dict(color="#ffffff", width=2)),
                               textinfo="percent", hovertemplate="<b>%{label}</b><br>%{value:,.0f} kWh<br>%{percent}<extra></extra>"))
-        fp.update_layout(height=340, margin=dict(t=40, b=10, l=10, r=10),
-                         title=dict(text="各廠區用電占比", x=0, font=dict(size=15, color="#1a3a5c")),
+        fp.update_layout(height=320, margin=dict(t=10, b=10, l=10, r=10),
                          annotations=[dict(text=f"全廠<br><b>{t:,.0f}</b>", showarrow=False, font=dict(size=14, color="#1a3a5c"))],
                          legend=dict(orientation="h", yanchor="top", y=-0.02, xanchor="center", x=0.5))
         st.plotly_chart(fp, use_container_width=True, key="dash_plant_pie")
-    with d2:
+    with d2, _dash_card("歷年用電總覽"):          # 點長條仍可切換年份
         _yt = [sum(_tot(x)) for x in Y]
         fy = go.Figure(go.Bar(x=[_lbl(x) for x in Y], y=_yt, customdata=Y,
                               marker_color=["#1a3a5c" if x == y else "#cbd5e1" for x in Y],
                               text=[f"{v:,.0f}" for v in _yt], textposition="outside", width=0.5,
                               hovertemplate="%{x}<br>全廠 %{y:,.0f} kWh<extra></extra>"))
-        fy.update_layout(height=340, margin=dict(t=40, b=10, l=10, r=10),
-                         title=dict(text="歷年用電總覽", x=0, font=dict(size=15, color="#1a3a5c")),   # 點長條仍可切換年份
+        fy.update_layout(height=320, margin=dict(t=20, b=10, l=10, r=10),
                          plot_bgcolor="white", paper_bgcolor="white", clickmode="event+select",
                          yaxis=dict(tickformat=",", gridcolor="#eef2f6", range=[0, max(_yt) * 1.15]),
                          xaxis=dict(showgrid=False, type="category"))   # 年份當分類，不要被當成數字座標
         st.plotly_chart(fy, use_container_width=True, key="dash_yr_chart", on_select="rerun", selection_mode="points")
-    st.markdown("<br>", unsafe_allow_html=True)
     return y, rows, _nmiss
 
 if "儀表板" in menu:
+    st.markdown(DASH_CARD_CSS, unsafe_allow_html=True)
     rows = all_calc()
 
     if len(rows) == 0:
@@ -4730,13 +4742,9 @@ if "儀表板" in menu:
         if v["kwh"] > 0   # ← 只顯示有耗電量的系統
     ])
 
-    if _pp_years:
-        # v3.10：各系統統計依設備啟用年份篩選（設備清單與數值為目前盤查），標示清楚避免誤會
-        # （篩選規則：設備年份 ≤ 選取年份；未填年份的設備每年都計入。依使用者要求畫面只留標題）
-        st.markdown("<div style='font-size:15px;font-weight:600;color:#1a3a5c;margin-top:6px'>各系統用電</div>",
-                    unsafe_allow_html=True)
+    # v3.10：年度模式下各系統統計依設備啟用年份篩選（設備年份 ≤ 選取年份；未填年份的設備每年都計入）
     ch1, ch2 = st.columns([1, 1])
-    with ch1:
+    with ch1, _dash_card("各系統用電占比"):
         if len(df_sys) > 0:
             fig_pie = px.pie(
                 df_sys,
@@ -4758,15 +4766,14 @@ if "儀表板" in menu:
                     xanchor="center", x=0.5,
                     font=dict(size=st.session_state.get('fmt',{}).get('dash_chart_font_size', 13))
                 ),
-                margin=dict(t=20, b=60, l=20, r=20),
-                height=400,
+                margin=dict(t=10, b=60, l=20, r=20),
+                height=380,
             )
             st.plotly_chart(fig_pie, use_container_width=True)
-            st.markdown(f"<p style='text-align:center;font-size:{st.session_state.get('fmt',{}).get('dash_title_size', 28)}px;font-weight:700;color:#1a3a5c;'>全廠區用電數據</p>", unsafe_allow_html=True)
         else:
             st.info("無耗電量資料，無法顯示圓餅圖。")
 
-    with ch2:
+    with ch2, _dash_card("各系統年耗電量 (kWh)"):
         if len(df_sys) > 0:
             _dcf = st.session_state.get('fmt',{}).get('dash_chart_font_size', 13)
             fig_bar = go.Figure(go.Bar(
@@ -4779,10 +4786,8 @@ if "儀表板" in menu:
                 width=0.5,
             ))
             fig_bar.update_layout(
-                title=dict(text="各系統年耗電量 (kWh)", x=0.5,
-                           font=dict(size=st.session_state.get("fmt",{}).get("dash_title_size", 28))),
                 height=380,
-                margin=dict(t=50, b=60, l=60, r=20),
+                margin=dict(t=30, b=60, l=60, r=20),
                 plot_bgcolor="white", paper_bgcolor="white",
                 yaxis_tickformat=",",
                 xaxis=dict(tickfont=dict(size=_dcf)),
@@ -4815,9 +4820,7 @@ if "儀表板" in menu:
                 "管理者":       r.get("設備管理者", ""),
             } for r in a_rows]), context="dash", max_height=420)
 
-    # ── 各項能源耗能占比
-    st.divider()
-    st.subheader("🔥 各項能源耗能占比")
+    # ── 各項能源耗能占比（v3.10：改成「占比」「數據」兩張卡片，標題與上方一致）
 
     # 能源數據（來自 Excel 表2 各項能源耗能占比）
     ENERGY_DATA = {
@@ -4838,7 +4841,7 @@ if "儀表板" in menu:
 
     e_col1, e_col2 = st.columns([1, 1])
 
-    with e_col1:
+    with e_col1, _dash_card("各項能源耗能占比"):
         fig_energy = go.Figure(go.Pie(
             labels=list(ENERGY_DATA.keys()),
             values=[v["pct"] for v in ENERGY_DATA.values()],
@@ -4857,14 +4860,12 @@ if "儀表板" in menu:
                 xanchor="center", x=0.5,
                 font=dict(size=st.session_state.get('fmt',{}).get('dash_chart_font_size', 13))
             ),
-            margin=dict(t=20, b=60, l=20, r=20),
-            height=400,
+            margin=dict(t=10, b=60, l=20, r=20),
+            height=380,
         )
         st.plotly_chart(fig_energy, use_container_width=True)
-        st.markdown(f"<p style='text-align:center;font-size:{st.session_state.get('fmt',{}).get('dash_title_size', 28)}px;font-weight:700;color:#1a3a5c;'>各項能源耗能占比</p>", unsafe_allow_html=True)
 
-    with e_col2:
-        st.markdown("##### 各項能源耗能數據")
+    with e_col2, _dash_card("各項能源耗能數據"):
         df_energy_show = df_energy.copy()
         df_energy_show["能耗評估(kWh/公秉)"] = df_energy_show["能耗評估(kWh/公秉)"].apply(lambda v: f"{v:,.2f}")
         df_energy_show["耗能占比(%)"] = df_energy_show["耗能占比(%)"].apply(lambda v: f"{v:.2f}%")
