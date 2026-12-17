@@ -2280,7 +2280,32 @@ def parse_plant_power_workbook(file_bytes):
                 break
     if floor is None:
         warns.append("基本資料表裡找不到樓地板面積，EUI 會沿用程式內的 12,378.27 ㎡")
-    return {"years": out, "floor_area": floor, "warnings": warns}, None
+    # v3.10：各項能源耗能（kWh）— 每張「表5、XXXX年各系統耗能佔比分析(電力)」右邊的「各項能源耗能占比」區塊：
+    # 找到「能源來源」表頭後，往下讀「汽油／柴油／外購電力…」與其右邊一格（能耗評估 kWh）。不靠固定儲存格位置。
+    energy = {}
+    for n in wb.sheetnames:
+        m = re.search(r"(\d{4})年各系統耗能佔比分析", n)
+        if not m or "電力" not in n:
+            continue
+        ey, hdr = m.group(1), None
+        for row in wb[n].iter_rows(values_only=True):
+            cells = [("" if c is None else str(c).strip()) for c in row]
+            if hdr is None:
+                if "能源來源" in cells:
+                    hdr = cells.index("能源來源")
+                continue
+            lab = cells[hdr] if hdr < len(cells) else ""
+            val = row[hdr + 1] if hdr + 1 < len(row) else None
+            if not lab:
+                if energy.get(ey):
+                    break
+                continue
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+                energy.setdefault(ey, {})[lab] = float(val)
+    for _y in out:
+        if _y not in energy:
+            warns.append(f"{_y} 年沒有「表5」的各項能源耗能資料，儀表板會顯示「尚無能源使用數據」")
+    return {"years": out, "floor_area": floor, "energy": energy, "warnings": warns}, None
 
 # ── 原始 Excel 保存（v3.8）：原封不動存到 Supabase Storage 私有空間 enb-files，下載時送出同一份檔案並比對 MD5 ──
 ENB_BUCKET = "enb-files"
@@ -4822,69 +4847,69 @@ if "儀表板" in menu:
 
     # ── 各項能源耗能占比（v3.10：改成「占比」「數據」兩張卡片，標題與上方一致）
 
-    # 能源數據（來自 Excel 表2 各項能源耗能占比）
-    ENERGY_DATA = {
-        "汽油":   {"kwh_per_m2": 9339.49023,  "pct": 0.48},
-        "柴油":   {"kwh_per_m2": 20090.1181,  "pct": 1.04},
-        "外購電力": {"kwh_per_m2": 1911641,    "pct": 98.48},
-    }
-    TOTAL_ENERGY_KWH = 1941070.608  # 全廠實際耗能量 kWh/公秉
-
-    df_energy = pd.DataFrame([
-        {
-            "能源來源":           name,
-            "能耗評估(kWh/公秉)": v["kwh_per_m2"],
-            "耗能占比(%)":        v["pct"],
-        }
-        for name, v in ENERGY_DATA.items()
-    ])
+    # 能源數據：沒匯入年度資料時用原本寫死的數字；有匯入時依選取年份讀「表5 各項能源耗能占比」（kWh），
+    # 該年沒有表5（例如年度進行中）就顯示「尚無能源使用數據」，不拿別年的數字充數（使用者選 a）
+    _en_raw = None
+    if _pp_years:
+        _en_raw = (_pp.get("energy") or {}).get(_dy)
+    else:
+        _en_raw = {"汽油": 9339.49023, "柴油": 20090.1181, "外購電力": 1911641}
+    if _en_raw:
+        TOTAL_ENERGY_KWH = sum(_en_raw.values())
+        ENERGY_DATA = {k: {"kwh_per_m2": v, "pct": v / TOTAL_ENERGY_KWH * 100} for k, v in _en_raw.items()}
+        _top = max(ENERGY_DATA, key=lambda k: ENERGY_DATA[k]["kwh_per_m2"])
+    _ECOL = {"汽油": "#3b82f6", "柴油": "#ef4444", "外購電力": "#22c55e"}   # 顏色固定跟著能源種類
 
     e_col1, e_col2 = st.columns([1, 1])
-
     with e_col1, _dash_card("各項能源耗能占比"):
-        fig_energy = go.Figure(go.Pie(
-            labels=list(ENERGY_DATA.keys()),
-            values=[v["pct"] for v in ENERGY_DATA.values()],
-            hole=0.40,
-            marker_colors=["#3b82f6", "#ef4444", "#22c55e"],
-            textinfo="percent",
-            textposition="inside",
-            insidetextorientation="radial",
-            textfont=dict(size=st.session_state.get('fmt',{}).get('dash_chart_font_size', 13)),
-            hovertemplate="<b>%{label}</b><br>占比：%{value:.2f}%<extra></extra>",
-        ))
-        fig_energy.update_layout(
-            legend=dict(
-                orientation="h",
-                yanchor="top", y=-0.05,
-                xanchor="center", x=0.5,
-                font=dict(size=st.session_state.get('fmt',{}).get('dash_chart_font_size', 13))
-            ),
-            margin=dict(t=10, b=60, l=20, r=20),
-            height=380,
-        )
-        st.plotly_chart(fig_energy, use_container_width=True)
+        if not _en_raw:
+            st.info(f"{_dy} 年尚無能源使用數據")
+        else:
+            fig_energy = go.Figure(go.Pie(
+                labels=list(ENERGY_DATA.keys()),
+                values=[v["pct"] for v in ENERGY_DATA.values()],
+                hole=0.40, sort=False,
+                marker_colors=[_ECOL.get(k, "#94a3b8") for k in ENERGY_DATA],
+                textinfo="percent",
+                textposition="inside",
+                insidetextorientation="radial",
+                textfont=dict(size=st.session_state.get('fmt',{}).get('dash_chart_font_size', 13)),
+                hovertemplate="<b>%{label}</b><br>占比：%{value:.2f}%<extra></extra>",
+            ))
+            fig_energy.update_layout(
+                legend=dict(
+                    orientation="h",
+                    yanchor="top", y=-0.05,
+                    xanchor="center", x=0.5,
+                    font=dict(size=st.session_state.get('fmt',{}).get('dash_chart_font_size', 13))
+                ),
+                margin=dict(t=10, b=60, l=20, r=20),
+                height=380,
+            )
+            st.plotly_chart(fig_energy, use_container_width=True)
 
     with e_col2, _dash_card("各項能源耗能數據"):
-        df_energy_show = df_energy.copy()
-        df_energy_show["能耗評估(kWh/公秉)"] = df_energy_show["能耗評估(kWh/公秉)"].apply(lambda v: f"{v:,.2f}")
-        df_energy_show["耗能占比(%)"] = df_energy_show["耗能占比(%)"].apply(lambda v: f"{v:.2f}%")
-        centered_table(df_energy_show, context="dash")
-        _dhsz = st.session_state.get("fmt", {}).get("dash_title_size", 28)
-        _dhlsz = max(10, int(_dhsz * 0.4))
-        st.markdown(f"""
-        <div style='background:#f0fdf4;border-left:4px solid #22c55e;
-                    padding:14px 16px;border-radius:6px;margin-top:12px'>
-          <div style='font-size:{_dhlsz}px;color:#64748b;margin-bottom:4px'>全廠實際總耗能量</div>
-          <div style='font-size:{_dhsz}px;font-weight:800;color:#166534'>
-            1,941,070.608 <span style='font-size:{_dhlsz}px;font-weight:400'>kWh/公秉</span>
-          </div>
-          <div style='font-size:{_dhlsz}px;color:#64748b;margin-top:8px'>
-            外購電力占全廠能源 <strong style='color:#166534'>98.48%</strong>，
-            為最主要能源來源
-          </div>
-        </div>
-        """, unsafe_allow_html=True)
+        if not _en_raw:
+            st.info(f"{_dy} 年尚無能源使用數據")
+        else:
+            df_energy_show = pd.DataFrame([{"能源來源": k, "能耗評估(kWh/公秉)": f"{v['kwh_per_m2']:,.2f}",
+                                            "耗能占比(%)": f"{v['pct']:.2f}%"} for k, v in ENERGY_DATA.items()])
+            centered_table(df_energy_show, context="dash")
+            _dhsz = st.session_state.get("fmt", {}).get("dash_title_size", 28)
+            _dhlsz = max(10, int(_dhsz * 0.4))
+            st.markdown(f"""
+            <div style='background:#f0fdf4;border-left:4px solid #22c55e;
+                        padding:14px 16px;border-radius:6px;margin-top:12px'>
+              <div style='font-size:{_dhlsz}px;color:#64748b;margin-bottom:4px'>全廠實際總耗能量</div>
+              <div style='font-size:{_dhsz}px;font-weight:800;color:#166534'>
+                {TOTAL_ENERGY_KWH:,.3f} <span style='font-size:{_dhlsz}px;font-weight:400'>kWh/公秉</span>
+              </div>
+              <div style='font-size:{_dhlsz}px;color:#64748b;margin-top:8px'>
+                {_top}占全廠能源 <strong style='color:#166534'>{ENERGY_DATA[_top]["pct"]:.2f}%</strong>，
+                為最主要能源來源
+              </div>
+            </div>
+            """, unsafe_allow_html=True)
 
 # ─────────────────────────────────────────────────────────────────────────────
 # ── 頁面二：設備盤查與照片管理
@@ -5994,17 +6019,21 @@ elif menu == "能源基線追蹤-單位產量耗能":
     # 修改模式時卡片下方有「編輯差異分析」（選月份編輯），取代原本 12 個月展開清單
     enb_u.setdefault("note", [""] * 12)
     _items = _enb_flag_items(MONTHS, intensity, exceed_flags, enb_u["reason"], enb_u["action"], enb_u["note"])
-    _tcol, _dcol = st.columns([60, 40], gap="medium")
-    with _tcol:
-        st.markdown("#### 📊 逐月數據")
-        st.markdown(_enb_eq_table_html(df_u, "單位能耗(kWh/噸)", _items), unsafe_allow_html=True)
-    with _dcol:
-        st.markdown("#### 📋 差異分析")
-        st.markdown(_enb_eq_cards_html(_items, MONTHS, intensity, enb_u["adj_upper"], enb_u["adj_lower"], enb_u["std"],
-                                       fb=lambda x: f"{x:,.1f}", cmp_label="比標準", show_notes=True),
-                    unsafe_allow_html=True)
-        if st.session_state["edit_mode"]:
-            _enb_diff_editor("eu", _ey, enb_u, MONTHS, exceed_flags, "monthly_unit")
+    # v3.10（X3）：逐月數據與差異分析包在同一個展開區（預設展開），標題列顯示超標／待填寫月數，收起時也看得到
+    st.markdown(DASH_CARD_CSS, unsafe_allow_html=True)   # 展開區標題 16px 粗體深藍（與儀表板一致）
+    _nx = sum(1 for _it in _items if _it["exceed"]); _nt = sum(1 for _it in _items if _it["exceed"] and not _it["reason"])
+    with st.expander(f"逐月數據與差異分析　｜　超標 {_nx}　待填 {_nt}", expanded=True):
+        _tcol, _dcol = st.columns([60, 40], gap="medium")
+        with _tcol:
+            st.markdown("**逐月數據**")
+            st.markdown(_enb_eq_table_html(df_u, "單位能耗(kWh/噸)", _items), unsafe_allow_html=True)
+        with _dcol:
+            st.markdown("**差異分析**")
+            st.markdown(_enb_eq_cards_html(_items, MONTHS, intensity, enb_u["adj_upper"], enb_u["adj_lower"], enb_u["std"],
+                                           fb=lambda x: f"{x:,.1f}", cmp_label="比標準", show_notes=True),
+                        unsafe_allow_html=True)
+            if st.session_state["edit_mode"]:
+                _enb_diff_editor("eu", _ey, enb_u, MONTHS, exceed_flags, "monthly_unit")
     _enb_admin_box("unit")
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -6107,18 +6136,22 @@ elif menu == "能源基線追蹤-整廠用電量":
     # v3.10（D2-a＋E1）：表格縮小放左邊，差異分析改成右邊卡片；比較值是「本年度整廠電量」，
     # 「比上年度」以能源標準基線-上年度計算；修改模式時卡片下方有「編輯差異分析」
     _items = _enb_flag_items(MONTHS, enb_p["actual"], exceed_flags, enb_p["reason"], enb_p["action"])
-    _tcol, _dcol = st.columns([63, 37], gap="medium")
-    with _tcol:
-        st.markdown("#### 📊 逐月數據")
-        st.markdown(_enb_eq_table_html(df_p, "本年度整廠電量(kWh)", _items), unsafe_allow_html=True)
-    with _dcol:
-        st.markdown("#### 📋 差異分析")
-        st.markdown(_enb_eq_cards_html(_items, MONTHS, enb_p["actual"], enb_p["adj_upper"], enb_p["adj_lower"],
-                                       enb_p["baseline_prev"], fv=lambda x: f"{x:,.0f}", fb=lambda x: f"{x:,.1f}",
-                                       fd=lambda x: f"{x:,.1f}", unit_sfx=" kWh", cmp_label="比上年度"),
-                    unsafe_allow_html=True)
-        if st.session_state["edit_mode"]:
-            _enb_diff_editor("pl", _ey, enb_p, MONTHS, exceed_flags, "plant")
+    # v3.10（X3）：逐月數據與差異分析包在同一個展開區（預設展開），標題列顯示超標／待填寫月數，收起時也看得到
+    st.markdown(DASH_CARD_CSS, unsafe_allow_html=True)   # 展開區標題 16px 粗體深藍（與儀表板一致）
+    _nx = sum(1 for _it in _items if _it["exceed"]); _nt = sum(1 for _it in _items if _it["exceed"] and not _it["reason"])
+    with st.expander(f"逐月數據與差異分析　｜　超標 {_nx}　待填 {_nt}", expanded=True):
+        _tcol, _dcol = st.columns([63, 37], gap="medium")
+        with _tcol:
+            st.markdown("**逐月數據**")
+            st.markdown(_enb_eq_table_html(df_p, "本年度整廠電量(kWh)", _items), unsafe_allow_html=True)
+        with _dcol:
+            st.markdown("**差異分析**")
+            st.markdown(_enb_eq_cards_html(_items, MONTHS, enb_p["actual"], enb_p["adj_upper"], enb_p["adj_lower"],
+                                           enb_p["baseline_prev"], fv=lambda x: f"{x:,.0f}", fb=lambda x: f"{x:,.1f}",
+                                           fd=lambda x: f"{x:,.1f}", unit_sfx=" kWh", cmp_label="比上年度"),
+                        unsafe_allow_html=True)
+            if st.session_state["edit_mode"]:
+                _enb_diff_editor("pl", _ey, enb_p, MONTHS, exceed_flags, "plant")
     _enb_admin_box("plant")
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -6181,14 +6214,18 @@ elif menu in ("能源基線追蹤-大型攪拌機系統單位產量耗能", "能
     _rs, _as = _enb_diff_from_dict(months, eq.get("diff", {}) or {})
     _items = _enb_flag_items(months, ratio, exceed_flags, _rs, _as)
     _ratio_col = _unit if len(_unit) < 30 else "比值"
-    _tcol, _dcol = st.columns([63, 37], gap="medium")
-    with _tcol:
-        st.markdown("#### 📊 逐月數據")
-        st.markdown(_enb_eq_table_html(df_e, _ratio_col, _items), unsafe_allow_html=True)
-    with _dcol:
-        st.markdown("#### 📋 差異分析")
-        st.markdown(_enb_eq_cards_html(_items, months, ratio, eq["adj_upper"], eq["adj_lower"], eq["std"]),
-                    unsafe_allow_html=True)
+    # v3.10（X3）：逐月數據與差異分析包在同一個展開區（預設展開），標題列顯示超標／待填寫月數，收起時也看得到
+    st.markdown(DASH_CARD_CSS, unsafe_allow_html=True)   # 展開區標題 16px 粗體深藍（與儀表板一致）
+    _nx = sum(1 for _it in _items if _it["exceed"]); _nt = sum(1 for _it in _items if _it["exceed"] and not _it["reason"])
+    with st.expander(f"逐月數據與差異分析　｜　超標 {_nx}　待填 {_nt}", expanded=True):
+        _tcol, _dcol = st.columns([63, 37], gap="medium")
+        with _tcol:
+            st.markdown("**逐月數據**")
+            st.markdown(_enb_eq_table_html(df_e, _ratio_col, _items), unsafe_allow_html=True)
+        with _dcol:
+            st.markdown("**差異分析**")
+            st.markdown(_enb_eq_cards_html(_items, months, ratio, eq["adj_upper"], eq["adj_lower"], eq["std"]),
+                        unsafe_allow_html=True)
     _enb_admin_box(_item)
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -6356,8 +6393,9 @@ elif menu == "能源基線資料管理":
     # ── 5. 年度用電（v3.10，全廠能耗儀表板用）──
     st.divider()
     st.markdown("#### 📊 年度用電（全廠能耗儀表板）")
-    st.caption("上傳「重大能源使用設備評估表」Excel：只讀「表8.用電度數統計」（各年度、各廠區每月用電）與「表1、基本資料表」"
-               "（樓地板面積）。匯入後，全廠能耗儀表板可依年份切換。勾選的年度會整年取代，沒勾的年度保留。")
+    st.caption("上傳「重大能源使用設備評估表」Excel：只讀「表8.用電度數統計」（各年度、各廠區每月用電）、"
+               "「表5、XXXX年各系統耗能佔比分析(電力)」右邊的「各項能源耗能占比」（汽油、柴油、外購電力 kWh）"
+               "與「表1、基本資料表」（樓地板面積）。匯入後，全廠能耗儀表板可依年份切換。勾選的年度會整年取代，沒勾的年度保留。")
     if _ppf := st.session_state.pop("pp_flash", None):
         st.success(_ppf)
     _pp = st.session_state.get("plant_power") or {}
@@ -6369,6 +6407,8 @@ elif menu == "能源基線資料管理":
             _d = {"年度": _y, "月份": f"1–{_ppy[_y]['months']} 月"}
             _d.update({k: f"{sum(v):,.0f}" for k, v in _pl.items()})
             _d["全廠合計(kWh)"] = f"{sum(sum(v) for v in _pl.values()):,.0f}"
+            _en = (_pp.get("energy") or {}).get(_y)
+            _d["各項能源合計(kWh)"] = f"{sum(_en.values()):,.2f}" if _en else "—"
             _r.append(_d)
         st.dataframe(pd.DataFrame(_r), hide_index=True, use_container_width=True)
         st.caption(f"樓地板面積 {(_pp.get('floor_area') or FLOOR_AREA):,.2f} ㎡｜最後匯入 {_pp.get('updated_at', '—')}｜來源 {_pp.get('source', '—')}")
@@ -6398,6 +6438,8 @@ elif menu == "能源基線資料管理":
                     _d = {"年度": _y, "月份": f"1–{_pres['years'][_y]['months']} 月"}
                     _d.update({k: f"{sum(v):,.0f}" for k, v in _pl.items()})
                     _d["全廠合計(kWh)"] = f"{sum(sum(v) for v in _pl.values()):,.0f}"
+                    _en = (_pres.get("energy") or {}).get(_y)
+                    _d["各項能源合計(kWh)"] = f"{sum(_en.values()):,.2f}" if _en else "（無表5）"
                     _d["網頁上已有"] = "是（會取代）" if _y in _ppy else "否（新增）"
                     _dr.append(_d)
                 _fa = f"{_pres['floor_area']:,.2f} ㎡" if _pres["floor_area"] else "找不到，沿用目前值"
@@ -6411,6 +6453,10 @@ elif menu == "能源基線資料管理":
                         _new["years"][_y] = _pres["years"][_y]
                     if _pres["floor_area"]:
                         _new["floor_area"] = _pres["floor_area"]
+                    _new["energy"] = dict(_pp.get("energy") or {})       # 各項能源耗能：勾選的年度整年取代
+                    for _y in _pick:
+                        if _y in (_pres.get("energy") or {}):
+                            _new["energy"][_y] = _pres["energy"][_y]
                     _new["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
                     _new["source"] = _pup.name
                     _ok, _e = save_plant_power(_new)
