@@ -4583,48 +4583,32 @@ def _dash_year_view(pp, years, rows):
     if st.session_state.get("dash_year") not in Y:
         st.session_state["dash_year"] = Y[-1]
 
+    # v3.10（C1＋T1）：只留標題與數字，不放補充說明（資料來源、累計註記、計算說明都拿掉）
     h1, h2 = st.columns([3, 2], vertical_alignment="center")
-    h1.markdown("<div style='font-size:20px;font-weight:700;color:#1a3a5c'>📊 全廠能耗儀表板</div>", unsafe_allow_html=True)
+    h1.markdown("<div style='font-size:20px;font-weight:700;color:#1a3a5c'>全廠能耗儀表板</div>", unsafe_allow_html=True)
     with h2:
-        y = st.segmented_control("年份", Y, format_func=_lbl, key="dash_year", label_visibility="collapsed") or Y[-1]
-    st.caption("年度用電：評估表「表8.用電度數統計」（台電端用電＋太陽能發電－太陽能售電）｜設備數、各系統：目前設備盤查")
+        y = st.segmented_control("年份", Y, key="dash_year", label_visibility="collapsed") or Y[-1]
 
     t = sum(_tot(y)); m = _mos(y); o = _yoy(y)
     rows, _nmiss = _rows_for_year(rows, int(y))          # 只算當年（含）以前啟用的設備
     inv_kwh = sum(r["_kwh"] for r in rows)
     n_a = sum(1 for r in rows if r["_seu"] == "A")
-    _card = ("border:1px solid #e8edf3;border-radius:12px;padding:12px 14px;background:#fff;min-height:158px;box-sizing:border-box")
-    c1, c2, c3, c4 = st.columns([1.35, 1, 1, 1])
-    _chip = ""
-    if o and o[0] is not None:
-        _dn = o[0] < 0
-        _chip = (f"<span style='display:inline-block;font-size:12px;padding:1px 10px;border-radius:10px;margin-top:6px;"
-                 f"background:{'#EAF3DE' if _dn else '#FCEBEB'};color:{'#27500A' if _dn else '#791F1F'}'>"
-                 f"{'▼' if _dn else '▲'} {abs(o[0]):.1f}%　較 {o[1]} 年{'同期' if m < 12 else ''}</span>")
-    _mx = max(sum(_tot(x)) for x in Y) or 1
-    _spark = "".join(
-        f"<div style='flex:1;text-align:center'><div style='height:42px;display:flex;align-items:flex-end;justify-content:center'>"
-        f"<div title='{x}：{sum(_tot(x)):,.0f} kWh' style='width:60%;max-width:26px;height:{max(4, sum(_tot(x)) / _mx * 42):.0f}px;"
-        f"border-radius:3px 3px 0 0;background:{'#1a3a5c' if x == y else '#cbd5e1'}'></div></div>"
-        f"<div style='font-size:11px;color:#64748b'>{x}</div></div>" for x in Y)
-    c1.markdown(f"<div style='{_card}'><div style='font-size:12px;color:#666'>{y} 年全廠實際總用電"
-                f"{'（1–' + str(m) + ' 月累計）' if m < 12 else ''} · kWh</div>"
-                f"<div style='font-size:30px;font-weight:700;color:#1a3a5c;line-height:1.15'>{t:,.0f}</div>{_chip}"
-                f"<div style='display:flex;gap:4px;margin-top:8px'>{_spark}</div></div>", unsafe_allow_html=True)
-    _v = "font-size:22px;font-weight:700;color:#1a3a5c"
-    c2.markdown(f"<div style='{_card}'><div style='font-size:12px;color:#666'>EUI 能源強度</div>"
-                f"<div style='{_v}'>{t / floor:,.1f}{'＊' if m < 12 else ''}</div>"
-                f"<div style='font-size:12px;color:#666'>度/㎡·年（樓地板 {floor:,.0f} ㎡）</div></div>", unsafe_allow_html=True)
-    c3.markdown(f"<div style='{_card}'><div style='font-size:12px;color:#666'>盤查耗電覆蓋率</div>"
-                f"<div style='{_v}'>{'—' if m < 12 else f'{inv_kwh / t * 100:.1f}%'}</div>"
-                f"<div style='font-size:12px;color:#666'>{'年度結束後計算' if m < 12 else f'盤查 {inv_kwh:,.0f} ÷ 實際用電'}</div></div>",
-                unsafe_allow_html=True)
-    c4.markdown(f"<div style='{_card}'><div style='font-size:12px;color:#666'>已盤查設備</div>"
-                f"<div style='{_v}'>{len(rows)} <span style='font-size:13px;color:#666;font-weight:400'>台</span></div>"
-                f"<div style='font-size:13px;color:#BA7517;font-weight:600'>A 級 {n_a} 台</div>"
-                f"<div style='font-size:11px;color:#94a3b8'>{y} 年（含）以前啟用</div></div>", unsafe_allow_html=True)
-    if m < 12:
-        st.caption(f"＊ {y} 年只有 1–{m} 月：總用電、EUI 為累計值；較前一年用同期 1–{m} 月比較；覆蓋率等年度結束才計算。")
+    # 四張卡片同高；內容靠上對齊，四張卡片的標題與數字在同一條水平線上
+    _card = ("border:1px solid #e8edf3;border-radius:12px;padding:16px 16px 12px;background:#fff;min-height:104px;"
+             "box-sizing:border-box;display:flex;flex-direction:column;justify-content:flex-start")
+    _lb = "font-size:13px;color:#64748b;margin-bottom:2px"
+    _v = "font-size:26px;font-weight:700;color:#1a3a5c;line-height:1.2"
+    c1, c2, c3, c4 = st.columns(4)
+    c1.markdown(f"<div style='{_card}'><div style='{_lb}'>{y} 年全廠總用電 (kWh)</div>"
+                f"<div style='{_v}'>{t:,.0f}</div></div>", unsafe_allow_html=True)
+    c2.markdown(f"<div style='{_card}'><div style='{_lb}'>EUI (度/㎡·年)</div>"
+                f"<div style='{_v}'>{t / floor:,.1f}</div></div>", unsafe_allow_html=True)
+    c3.markdown(f"<div style='{_card}'><div style='{_lb}'>盤查耗電覆蓋率</div>"
+                f"<div style='{_v}'>{'—' if m < 12 else f'{inv_kwh / t * 100:.1f}%'}</div></div>", unsafe_allow_html=True)
+    c4.markdown(f"<div style='{_card}'><div style='{_lb}'>已盤查設備 (台)</div>"
+                f"<div style='{_v}'>{len(rows)}</div>"
+                f"<div style='font-size:13px;color:#BA7517;font-weight:600'>A 級 {n_a} 台</div></div>", unsafe_allow_html=True)
+    st.markdown("<div style='height:6px'></div>", unsafe_allow_html=True)
 
     # 每月用電：依廠區堆疊，前一年同月全廠用電畫成灰色虛線（同一個 kWh 軸）
     MO = [f"{i + 1}月" for i in range(12)]
@@ -4639,7 +4623,7 @@ def _dash_year_view(pp, years, rows):
                         line=dict(color="#9ca3af", width=2, dash="dash"), marker=dict(size=6),
                         hovertemplate=f"{o[1]} 年全廠：%{{y:,.0f}} kWh<extra></extra>")
     fig.update_layout(barmode="stack", height=360, margin=dict(t=40, b=10, l=10, r=10), hovermode="x unified",
-                      title=dict(text=f"每月用電（kWh）{'　灰色虛線＝' + o[1] + ' 年同月' if o else ''}", x=0, font=dict(size=15, color="#1a3a5c")),
+                      title=dict(text="每月用電 (kWh)", x=0, font=dict(size=15, color="#1a3a5c")),
                       plot_bgcolor="white", paper_bgcolor="white", bargap=0.35,
                       legend=dict(orientation="h", yanchor="top", y=-0.08, xanchor="center", x=0.5, traceorder="normal"),
                       yaxis=dict(tickformat=",", gridcolor="#eef2f6"), xaxis=dict(showgrid=False))
@@ -4663,7 +4647,7 @@ def _dash_year_view(pp, years, rows):
                               text=[f"{v:,.0f}" for v in _yt], textposition="outside", width=0.5,
                               hovertemplate="%{x}<br>全廠 %{y:,.0f} kWh<extra></extra>"))
         fy.update_layout(height=340, margin=dict(t=40, b=10, l=10, r=10),
-                         title=dict(text="歷年用電總覽（點長條切換年份）", x=0, font=dict(size=15, color="#1a3a5c")),
+                         title=dict(text="歷年用電總覽", x=0, font=dict(size=15, color="#1a3a5c")),   # 點長條仍可切換年份
                          plot_bgcolor="white", paper_bgcolor="white", clickmode="event+select",
                          yaxis=dict(tickformat=",", gridcolor="#eef2f6", range=[0, max(_yt) * 1.15]),
                          xaxis=dict(showgrid=False, type="category"))   # 年份當分類，不要被當成數字座標
@@ -4748,11 +4732,9 @@ if "儀表板" in menu:
 
     if _pp_years:
         # v3.10：各系統統計依設備啟用年份篩選（設備清單與數值為目前盤查），標示清楚避免誤會
-        st.markdown(f"<div style='font-size:15px;font-weight:600;color:#1a3a5c;margin-top:6px'>各系統用電　"
-                    f"<span style='font-size:12px;font-weight:400;color:#0C447C;background:#E6F1FB;border-radius:6px;"
-                    f"padding:1px 8px'>{_dy} 年：依設備啟用年份篩選（共 {len(rows)} 台）</span></div>", unsafe_allow_html=True)
-        st.caption(f"只計入設備年份 ≤ {_dy} 的設備；功率、運轉時數、評分為目前盤查數值。"
-                   + (f"另有 {_nmiss} 台未填設備年份，已計入各年度。" if _nmiss else ""))
+        # （篩選規則：設備年份 ≤ 選取年份；未填年份的設備每年都計入。依使用者要求畫面只留標題）
+        st.markdown("<div style='font-size:15px;font-weight:600;color:#1a3a5c;margin-top:6px'>各系統用電</div>",
+                    unsafe_allow_html=True)
     ch1, ch2 = st.columns([1, 1])
     with ch1:
         if len(df_sys) > 0:
