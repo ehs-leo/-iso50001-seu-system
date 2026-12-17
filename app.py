@@ -4520,11 +4520,30 @@ def _render_equipment_detail(r, db_idx, loop_idx):
                     _rerun_detail()
 
 
-def _dash_year_view(pp, years, rows, inv_kwh, n_a):
+def _rows_for_year(rows, year):
+    """v3.10：依設備啟用年份（設備年份）篩選：只納入「設備年份 ≤ year」的設備。
+    沒填或填錯設備年份的設備視為很早就有，每一年都計入（使用者選 a），回傳 (篩選後清單, 未填年份台數)。
+    每台設備的功率、時數、評分仍用目前的數值，只篩選要不要算進去。"""
+    out, miss = [], 0
+    for r in rows:
+        try:
+            yv = int(float(r.get("設備年份")))
+        except (TypeError, ValueError):
+            yv = None
+        if yv is None or yv <= 0:
+            miss += 1
+            out.append(r)
+        elif yv <= year:
+            out.append(r)
+    return out, miss
+
+def _dash_year_view(pp, years, rows):
     """v3.10：儀表板上半部（依年份切換）。資料來自 plant_power（評估表表8 匯入）：
     年份切換 → 主要指標卡片（全廠總用電＋較前一年同期、EUI、覆蓋率、已盤查設備）→ 每月用電（依廠區堆疊＋前一年同月虛線）
     → 各廠區占比（環形圖）＋歷年用電總覽（點長條也能切換年份）。年度未滿 12 個月時：總用電與 EUI 為累計值，
-    較前一年用同期月份比較，覆蓋率不計算。顏色固定跟著廠區（不隨排序變動），三色為色弱可辨識的組合。"""
+    較前一年用同期月份比較，覆蓋率不計算。顏色固定跟著廠區（不隨排序變動），三色為色弱可辨識的組合。
+    設備台數、A 級台數、覆蓋率改用「依啟用年份篩選後」的設備（_rows_for_year）。
+    回傳 (選取年份, 篩選後設備清單, 未填設備年份台數)，供下方各系統統計使用。"""
     _PC = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#6a4ce2"]
     Y = years
     floor = pp.get("floor_area") or FLOOR_AREA
@@ -4571,6 +4590,9 @@ def _dash_year_view(pp, years, rows, inv_kwh, n_a):
     st.caption("年度用電：評估表「表8.用電度數統計」（台電端用電＋太陽能發電－太陽能售電）｜設備數、各系統：目前設備盤查")
 
     t = sum(_tot(y)); m = _mos(y); o = _yoy(y)
+    rows, _nmiss = _rows_for_year(rows, int(y))          # 只算當年（含）以前啟用的設備
+    inv_kwh = sum(r["_kwh"] for r in rows)
+    n_a = sum(1 for r in rows if r["_seu"] == "A")
     _card = ("border:1px solid #e8edf3;border-radius:12px;padding:12px 14px;background:#fff;min-height:158px;box-sizing:border-box")
     c1, c2, c3, c4 = st.columns([1.35, 1, 1, 1])
     _chip = ""
@@ -4599,7 +4621,8 @@ def _dash_year_view(pp, years, rows, inv_kwh, n_a):
                 unsafe_allow_html=True)
     c4.markdown(f"<div style='{_card}'><div style='font-size:12px;color:#666'>已盤查設備</div>"
                 f"<div style='{_v}'>{len(rows)} <span style='font-size:13px;color:#666;font-weight:400'>台</span></div>"
-                f"<div style='font-size:13px;color:#BA7517;font-weight:600'>A 級 {n_a} 台</div></div>", unsafe_allow_html=True)
+                f"<div style='font-size:13px;color:#BA7517;font-weight:600'>A 級 {n_a} 台</div>"
+                f"<div style='font-size:11px;color:#94a3b8'>{y} 年（含）以前啟用</div></div>", unsafe_allow_html=True)
     if m < 12:
         st.caption(f"＊ {y} 年只有 1–{m} 月：總用電、EUI 為累計值；較前一年用同期 1–{m} 月比較；覆蓋率等年度結束才計算。")
 
@@ -4646,6 +4669,7 @@ def _dash_year_view(pp, years, rows, inv_kwh, n_a):
                          xaxis=dict(showgrid=False, type="category"))   # 年份當分類，不要被當成數字座標
         st.plotly_chart(fy, use_container_width=True, key="dash_yr_chart", on_select="rerun", selection_mode="points")
     st.markdown("<br>", unsafe_allow_html=True)
+    return y, rows, _nmiss
 
 if "儀表板" in menu:
     rows = all_calc()
@@ -4662,7 +4686,10 @@ if "儀表板" in menu:
     _pp = st.session_state.get("plant_power") or {}
     _pp_years = sorted((_pp.get("years") or {}).keys())
     if _pp_years:
-        _dash_year_view(_pp, _pp_years, rows, tot_kwh, tot_a)
+        # v3.10：選年份後，下面各系統統計（圖表、摘要表、A 級清單）都改用依啟用年份篩選後的設備
+        _dy, rows, _nmiss = _dash_year_view(_pp, _pp_years, rows)
+        tot_kwh = sum(r["_kwh"] for r in rows)
+        tot_a   = sum(1 for r in rows if r["_seu"] == "A")
     else:
         # 還沒匯入年度用電（能源基線資料管理頁）：維持原本的 6 張 KPI 卡片
         # KPI 卡片 第一列
@@ -4720,10 +4747,12 @@ if "儀表板" in menu:
     ])
 
     if _pp_years:
-        # v3.10：年度用電已改成依年份切換；下面的各系統圖表仍依目前設備盤查計算，標示清楚避免誤會
-        st.markdown("<div style='font-size:15px;font-weight:600;color:#1a3a5c;margin-top:6px'>各系統用電　"
-                    "<span style='font-size:12px;font-weight:400;color:#854F0B;background:#FAEEDA;border-radius:6px;"
-                    "padding:1px 8px'>依目前設備盤查，不隨年度變動</span></div>", unsafe_allow_html=True)
+        # v3.10：各系統統計依設備啟用年份篩選（設備清單與數值為目前盤查），標示清楚避免誤會
+        st.markdown(f"<div style='font-size:15px;font-weight:600;color:#1a3a5c;margin-top:6px'>各系統用電　"
+                    f"<span style='font-size:12px;font-weight:400;color:#0C447C;background:#E6F1FB;border-radius:6px;"
+                    f"padding:1px 8px'>{_dy} 年：依設備啟用年份篩選（共 {len(rows)} 台）</span></div>", unsafe_allow_html=True)
+        st.caption(f"只計入設備年份 ≤ {_dy} 的設備；功率、運轉時數、評分為目前盤查數值。"
+                   + (f"另有 {_nmiss} 台未填設備年份，已計入各年度。" if _nmiss else ""))
     ch1, ch2 = st.columns([1, 1])
     with ch1:
         if len(df_sys) > 0:
