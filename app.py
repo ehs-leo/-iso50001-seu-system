@@ -4791,30 +4791,29 @@ if "儀表板" in menu:
             )
             st.plotly_chart(fig_bar, use_container_width=True)
 
-    st.divider()
-    st.subheader("📋 各系統耗能摘要")
-    if len(df_sys) > 0:
-        df_show = df_sys.copy()
-        df_show["耗電量(kWh/年)"] = df_show["耗電量(kWh/年)"].apply(lambda v: f"{v:,.0f}")
-        df_show["佔比(%)"]        = df_show["佔比(%)"].apply(lambda v: f"{v:.1f}%")
-        centered_table(df_show, context="dash")
-
-    # A 級設備清單
+    # v3.10（D2）：各系統耗能摘要與 A 級設備清單收進預設收合的「明細表」展開區，平常畫面只留圖表；
+    # 內容與欄位不變（年度模式下同樣是依設備啟用年份篩選後的設備）
     a_rows = sorted([r for r in rows if r["_seu"] == "A"],
                     key=lambda r: r["_kwh"], reverse=True)
-    if a_rows:
-        st.divider()
-        st.subheader("⭐ A 級重大耗能設備（依耗電量排序）")
-        centered_table(pd.DataFrame([{
-            "系統":         r.get("系統別", ""),
-            "設備名稱":     r.get("設備名稱", ""),
-            "編號":         r.get("設備編號", ""),
-            "部門":         r.get("設備部門", ""),
-            "功率(kW)":    r.get("消耗功率(kW)", ""),
-            "年耗電(kWh)": f"{r['_kwh']:,.0f}",
-            "重大性評分":  r["_sc"],
-            "管理者":       r.get("設備管理者", ""),
-        } for r in a_rows]), context="dash", max_height=420)
+    with st.expander("明細表（各系統耗能摘要、A 級重大耗能設備）", expanded=False):
+        st.markdown("**各系統耗能摘要**")
+        if len(df_sys) > 0:
+            df_show = df_sys.copy()
+            df_show["耗電量(kWh/年)"] = df_show["耗電量(kWh/年)"].apply(lambda v: f"{v:,.0f}")
+            df_show["佔比(%)"]        = df_show["佔比(%)"].apply(lambda v: f"{v:.1f}%")
+            centered_table(df_show, context="dash")
+        if a_rows:
+            st.markdown("**A 級重大耗能設備（依耗電量排序）**")
+            centered_table(pd.DataFrame([{
+                "系統":         r.get("系統別", ""),
+                "設備名稱":     r.get("設備名稱", ""),
+                "編號":         r.get("設備編號", ""),
+                "部門":         r.get("設備部門", ""),
+                "功率(kW)":    r.get("消耗功率(kW)", ""),
+                "年耗電(kWh)": f"{r['_kwh']:,.0f}",
+                "重大性評分":  r["_sc"],
+                "管理者":       r.get("設備管理者", ""),
+            } for r in a_rows]), context="dash", max_height=420)
 
     # ── 各項能源耗能占比
     st.divider()
