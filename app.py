@@ -4623,9 +4623,20 @@ def _dash_year_view(pp, years, rows):
         st.session_state["dash_year"] = Y[-1]
 
     # v3.10（C1＋T1）：只留標題與數字，不放補充說明（資料來源、累計註記、計算說明都拿掉）
-    h1, h2 = st.columns([3, 2], vertical_alignment="center")
-    h1.markdown("<div style='font-size:20px;font-weight:700;color:#1a3a5c'>全廠能耗儀表板</div>", unsafe_allow_html=True)
-    with h2:
+    # v3.10（G1）：年份切換鈕緊接在標題右邊並放大；選中的年份為深藍底白字。
+    # CSS 只套用在 key＝dash_hdr 這個容器裡的分段按鈕，不影響其他頁面的按鈕（依 Streamlit 的 aria-checked 屬性判斷選中）
+    st.markdown("""<style>
+    .st-key-dash_hdr [data-testid="stButtonGroup"] button { min-height:40px; padding:6px 20px; }
+    .st-key-dash_hdr [data-testid="stMarkdownContainer"] { margin-bottom:0 !important; }
+    .st-key-dash_hdr [data-testid="stElementContainer"] { margin-bottom:0 !important; }
+    .st-key-dash_hdr [data-testid="stButtonGroup"] button p { font-size:16px !important; }
+    .st-key-dash_hdr [data-testid="stButtonGroup"] button[aria-checked="true"] {
+        background:#1a3a5c !important; border-color:#1a3a5c !important; }
+    .st-key-dash_hdr [data-testid="stButtonGroup"] button[aria-checked="true"] p { color:#ffffff !important; font-weight:600; }
+    </style>""", unsafe_allow_html=True)
+    with st.container(horizontal=True, vertical_alignment="center", gap="medium", key="dash_hdr"):
+        st.markdown("<div style='font-size:20px;font-weight:700;color:#1a3a5c;white-space:nowrap'>全廠能耗儀表板</div>",
+                    unsafe_allow_html=True, width="content")
         y = st.segmented_control("年份", Y, key="dash_year", label_visibility="collapsed") or Y[-1]
 
     t = sum(_tot(y)); m = _mos(y); o = _yoy(y)
