@@ -334,6 +334,12 @@ SYSTEM_SHEETS = {
     "製程系統": "表4-4、製程系統",
     "其他系統": "表4-5、其他系統",
 }
+# v3.10（C1）：儀表板「各系統用電占比／年耗電量」每個系統固定一色，兩張圖共用，顏色跟著系統走、不跟排序走；
+# 刻意避開廠區圖已用的藍／橘／綠；「其他系統」用灰色表示非主要類別。已用色盲安全檢查（CVD ΔE ≥ 15）驗證。
+SYSTEM_COLORS = {
+    "製程系統": "#6a4ce2", "空調系統": "#008a17", "照明系統": "#f2a600",
+    "空壓系統": "#ee7fac", "其他系統": "#a3a3a3",
+}
 SYSTEM_ICONS = {
     "空壓系統":"💨","空調系統":"❄️",
     "照明系統":"💡","製程系統":"⚙️","其他系統":"🔧",
@@ -4779,6 +4785,10 @@ if "儀表板" in menu:
     ])
 
     # v3.10：年度模式下各系統統計依設備啟用年份篩選（設備年份 ≤ 選取年份；未填年份的設備每年都計入）
+    # v3.10（C1）：兩張圖都依耗電量由大到小排列，顏色依 SYSTEM_COLORS 對應系統（未列出的系統用深灰）
+    if len(df_sys) > 0:
+        df_sys = df_sys.sort_values("耗電量(kWh/年)", ascending=False).reset_index(drop=True)
+    _sys_col = lambda n: SYSTEM_COLORS.get(n, "#5f6b7a")
     ch1, ch2 = st.columns([1, 1])
     with ch1, _dash_card("各系統用電占比"):
         if len(df_sys) > 0:
@@ -4787,13 +4797,19 @@ if "儀表板" in menu:
                 values="耗電量(kWh/年)",
                 names="系統別",
                 hole=0.40,
-                color_discrete_sequence=["#1a3a5c","#2563a8","#00c896","#f59e0b","#8b5cf6"]
+                color="系統別",
+                color_discrete_map={n: _sys_col(n) for n in df_sys["系統別"]},
             )
             fig_pie.update_traces(
                 textinfo="percent",
                 textposition="inside",
                 textfont=dict(size=st.session_state.get('fmt',{}).get('dash_chart_font_size', 13)),
-                hovertemplate="<b>%{label}</b><br>%{value:,.0f} kWh<br>%{percent}<extra></extra>"
+                hovertemplate="<b>%{label}</b><br>%{value:,.0f} kWh<br>%{percent}<extra></extra>",
+                sort=False,                                     # 照 df_sys 的順序（已由大到小），不讓 Plotly 另外排序
+                marker=dict(line=dict(color="#ffffff", width=2)),
+                # 黃、粉紅、灰色底上用黑字，其他用白字，百分比才看得清楚
+                insidetextfont=dict(color=["#0b0b0b" if _sys_col(n) in ("#f2a600", "#ee7fac", "#a3a3a3") else "#ffffff"
+                                           for n in df_sys["系統別"]]),
             )
             fig_pie.update_layout(
                 legend=dict(
@@ -4818,7 +4834,7 @@ if "儀表板" in menu:
                 text=df_sys["耗電量(kWh/年)"].apply(lambda v: f"{v:,.0f}"),
                 textposition="outside",
                 textfont=dict(size=_dcf),
-                marker_color=["#1a3a5c","#2563a8","#00c896","#f59e0b","#8b5cf6"],
+                marker_color=[_sys_col(n) for n in df_sys["系統別"]],
                 width=0.5,
             ))
             fig_bar.update_layout(
