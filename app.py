@@ -5027,8 +5027,6 @@ elif "設備盤查" in menu:
         ss = st.session_state
         ss["kw_f_val"] = ss.get("kw_f_draft", ss["kw_f_val"])
         ss["seu_f_val"] = ss.get("seu_f_draft", ss["seu_f_val"])
-        if ss["edit_mode"]:
-            ss["photo_f_val"] = ss.get("photo_f_draft", ss["photo_f_val"])
 
     _fcol, _fsp = st.columns([1, 2])
     with _fcol:
@@ -5040,9 +5038,7 @@ elif "設備盤查" in menu:
         st.selectbox("設備篩選", _SEU_OPTIONS, index=_SEU_OPTIONS.index(st.session_state["seu_f_val"]), key="seu_f_draft")
         # 照片缺漏相關功能（篩選、統計、清單、下載）只在管理員解鎖（修改模式）時顯示；
         # 唯讀模式固定視為「全部」，_photo_match 會直接放行，不影響原本的清單。
-        if st.session_state["edit_mode"]:
-            st.selectbox("照片狀態篩選", _PHOTO_OPTIONS, index=_PHOTO_OPTIONS.index(st.session_state["photo_f_val"]),
-                         key="photo_f_draft")
+        # v3.10（F2）：「照片狀態篩選」下拉選單改成下方 4 張可點的數字卡片（點一下立即篩選，再點一次取消）
         if st.button("🔍 套用搜尋與篩選", key="filters_confirm", type="primary", use_container_width=True):
             _apply_filters()
             st.rerun()
@@ -5059,8 +5055,29 @@ elif "設備盤查" in menu:
         n_no_app  = sum(1 for r in rows if not r.get("外觀照片"))
         n_no_name = sum(1 for r in rows if not r.get("銘牌照片"))
         n_no_both = sum(1 for r in rows if not r.get("外觀照片") and not r.get("銘牌照片"))
-        st.caption(f"📷 照片缺漏（全部 {len(rows)} 台）：缺外觀照片 **{n_no_app}** 台｜"
-                   f"缺銘牌照片 **{n_no_name}** 台｜兩者皆缺 **{n_no_both}** 台")
+        n_full = sum(1 for r in rows if r.get("外觀照片") and r.get("銘牌照片"))
+        # v3.10（F2）：照片缺漏統計改成 4 張可點的數字卡片。點一下＝只列出該類設備（立即套用，不用按「套用」）；
+        # 再點一次同一張＝取消（回到全部）。選中的卡片為深藍框淺藍底。統計數字永遠算全部設備，不受篩選影響。
+        st.markdown(f"<div style='font-size:13px;color:#64748b;margin:4px 0'>📷 照片缺漏（全部 {len(rows)} 台）"
+                    f"{'　｜　目前篩選：' + st.session_state['photo_f_val'].replace('外觀與銘牌皆缺', '兩者皆缺') + '（再點一次取消）' if st.session_state['photo_f_val'] != '全部' else ''}</div>",
+                    unsafe_allow_html=True)
+        st.markdown("""<style>
+        .st-key-photo_cards div[data-testid="stButton"] button { min-height:72px; border-radius:10px; border:1px solid #e2e8f0;
+            background:#fff; justify-content:flex-start; padding:8px 14px; }
+        .st-key-photo_cards div[data-testid="stButton"] button:hover { border-color:#378ADD; }
+        .st-key-photo_cards div[data-testid="stButton"] button p { text-align:left; font-size:13px; color:#64748b; line-height:1.35; }
+        .st-key-photo_cards div[data-testid="stButton"] button p strong { font-size:24px; color:#1a3a5c; font-weight:700; }
+        .st-key-photo_cards div[data-testid="stButton"] button[kind="primary"] { border:2px solid #1a3a5c; background:#E6F1FB; }
+        </style>""", unsafe_allow_html=True)
+        with st.container(key="photo_cards"):
+            _pcs = st.columns(4)
+            for _pc, (_pv, _pt, _pn) in zip(_pcs, [("缺外觀照片", "缺外觀照片", n_no_app), ("缺銘牌照片", "缺銘牌照片", n_no_name),
+                                                   ("外觀與銘牌皆缺", "兩者皆缺", n_no_both), ("照片齊全", "照片齊全", n_full)]):
+                _on = st.session_state["photo_f_val"] == _pv
+                if _pc.button(f"{_pt}  \n**{_pn}**", key=f"photo_card_{_pv}", type="primary" if _on else "secondary",
+                              use_container_width=True):
+                    st.session_state["photo_f_val"] = "全部" if _on else _pv
+                    st.rerun()
         _missing = [{
             "系統別": r.get("系統別",""), "設備名稱": r.get("設備名稱",""), "設備編號": r.get("設備編號",""),
             "設備部門": r.get("設備部門",""), "所在棟別": r.get("所在棟別",""),
