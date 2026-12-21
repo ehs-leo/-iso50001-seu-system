@@ -5167,7 +5167,7 @@ elif "設備盤查" in menu:
     # （側邊欄、篩選列、摘要卡片、全部設備重新計分…）整個重跑一遍，點選反應會快很多。
     # 若部署後發現清單或視窗行為怪怪的，把下面這一行 @st.fragment 刪掉就會退回整頁重跑。
     @st.fragment
-    def _equipment_table_view(items, start, key_prefix, show_system=False, max_kwh=None):
+    def _equipment_table_view(items, start, key_prefix, show_system=False, max_kwh=None, show_rank=False):
         """設備清單：每台設備一排，「設備名稱」本身是按鈕，點了彈出詳情視窗。
         字體大小與對齊（置中／靠左）受「版面格式設定」的設備盤查表格字體、表格對齊控制（名稱按鈕撐滿整格，文字依對齊設定置中或靠左）；
         評分 4.0 以上顯示紅色圓角標籤。照片有無欄位只在管理員解鎖後顯示。
@@ -5185,6 +5185,8 @@ elif "設備盤查" in menu:
         is_admin = st.session_state["edit_mode"]
 
         cols = []
+        if show_rank:                       # v3.10（Q1）：搜尋結果依耗電排序時，最前面顯示名次
+            cols.append(("#", 0.45))
         if show_system:
             cols.append(("系統", 1.1))
         cols += [("設備名稱", 2.3), ("編號", 1.2), ("部門", 1.2), ("位置", 1.8),
@@ -5247,7 +5249,9 @@ elif "設備盤查" in menu:
                             if st.button(_lbl, key=f"eqbtn_{key_prefix}_{start + li}", use_container_width=True):
                                 clicked = (r, start + li)
                             continue
-                        if title == "系統":
+                        if title == "#":
+                            txt = f"<span style='color:#94a3b8'>{start + li + 1}</span>"
+                        elif title == "系統":
                             txt = _html.escape(" ".join(str(r.get("系統別", "") or "").split()))
                         elif title == "編號":
                             txt = _html.escape(" ".join(str(r.get("設備編號", "") or "").split()))
@@ -5308,13 +5312,23 @@ elif "設備盤查" in menu:
                     if (seu_f=="全部" or (seu_f=="A 級重大設備" and r["_seu"]=="A") or (seu_f in SYSTEM_SHEETS and r.get("系統別")==seu_f))
                     and _photo_match(r)
                     and _kw_match(r)]
-        st.caption(f"搜尋結果：**{len(filtered)}** 筆")
-
-        total_pages = max(1, math.ceil(len(filtered) / PAGE_SIZE))
-        page = narrow_page_with_confirm("頁數", total_pages, "search_page_val", "search_page") if total_pages > 1 else 1
-        start = (page - 1) * PAGE_SIZE
-        _equipment_table_view(filtered[start:start + PAGE_SIZE], start, f"search_{page}", show_system=True)
-        if total_pages > 1:
+        # v3.10（Q1）：搜尋結果一律依年耗電由高到低排序；100 筆以內一次全部列出（不分頁），
+        # 超過 100 筆（例如搜尋「課」）才改回每頁 20 筆，避免頁面拉得太長。名次與長條比例都以整份結果為準。
+        filtered.sort(key=lambda r: r["_kwh"], reverse=True)
+        _SEARCH_ALL_MAX = 100
+        _sum_kwh = sum(r["_kwh"] for r in filtered)
+        _show_all = len(filtered) <= _SEARCH_ALL_MAX
+        st.caption(f"🔍 搜尋結果：**{len(filtered)}** 筆"
+                   + ("（全部列出，" if _show_all else "（") + f"依年耗電由高到低）　｜　合計 **{_sum_kwh:,.0f}** kWh")
+        _smax = filtered[0]["_kwh"] if filtered else None
+        if _show_all:
+            _equipment_table_view(filtered, 0, "search_all", show_system=True, max_kwh=_smax, show_rank=True)
+        else:
+            total_pages = max(1, math.ceil(len(filtered) / PAGE_SIZE))
+            page = narrow_page_with_confirm("頁數", total_pages, "search_page_val", "search_page")
+            start = (page - 1) * PAGE_SIZE
+            _equipment_table_view(filtered[start:start + PAGE_SIZE], start, f"search_{page}", show_system=True,
+                                  max_kwh=_smax, show_rank=True)
             st.caption(f"第 {page} / {total_pages} 頁")
     else:
         # ── 系統分頁模式
