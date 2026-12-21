@@ -4800,9 +4800,14 @@ if "儀表板" in menu:
                 color="系統別",
                 color_discrete_map={n: _sys_col(n) for n in df_sys["系統別"]},
             )
+            _ptot = float(df_sys["耗電量(kWh/年)"].sum()) or 1.0
             fig_pie.update_traces(
-                textinfo="percent",
+                # v3.10：占比小於 3% 的區塊太窄，不在圖上印百分比（滑鼠移上去仍看得到），避免擠成直排的小字
+                texttemplate=["%{percent}" if v / _ptot >= 0.03 else "" for v in df_sys["耗電量(kWh/年)"]],
                 textposition="inside",
+                insidetextorientation="horizontal",
+                # v3.10：圓環只用上方 86% 的高度，下方留給圖例，圖例不會再蓋住圓環底部
+                domain=dict(x=[0, 1], y=[0.14, 1]),
                 textfont=dict(size=st.session_state.get('fmt',{}).get('dash_chart_font_size', 13)),
                 hovertemplate="<b>%{label}</b><br>%{value:,.0f} kWh<br>%{percent}<extra></extra>",
                 sort=False,                                     # 照 df_sys 的順序（已由大到小），不讓 Plotly 另外排序
@@ -4814,11 +4819,12 @@ if "儀表板" in menu:
             fig_pie.update_layout(
                 legend=dict(
                     orientation="h",
-                    yanchor="top", y=-0.05,
+                    yanchor="bottom", y=0,
                     xanchor="center", x=0.5,
+                    bgcolor="rgba(0,0,0,0)",
                     font=dict(size=st.session_state.get('fmt',{}).get('dash_chart_font_size', 13))
                 ),
-                margin=dict(t=10, b=60, l=20, r=20),
+                margin=dict(t=10, b=10, l=20, r=20),
                 height=380,
             )
             st.plotly_chart(fig_pie, use_container_width=True)
@@ -4861,16 +4867,44 @@ if "儀表板" in menu:
             centered_table(df_show, context="dash")
         if a_rows:
             st.markdown("**A 級重大耗能設備（依耗電量排序）**")
-            centered_table(pd.DataFrame([{
+            # v3.10（P2）：新增「占 XXXX 年全廠用電」欄（百分比＋小長條）與表尾「A 級合計」列。
+            # 分母＝儀表板上方所選年份的全廠總用電（表8 匯入，與「XXXX 年全廠總用電」卡片同一個數字）；
+            # 還沒匯入年度用電時沿用原本的全廠年總用電 TOTAL_KWH；該年沒有用電資料就顯示「—」。
+            if _pp_years:
+                _a_den = sum(sum(v) for v in ((_pp["years"].get(_dy) or {}).get("plants") or {}).values())
+                _a_lbl = f"占{_dy}年全廠用電"
+                _a_cap = f"{_dy} 年全廠總用電"
+            else:
+                _a_den, _a_lbl, _a_cap = TOTAL_KWH, "占全廠年用電", "全廠年總用電"
+            _a_max = max((r["_kwh"] for r in a_rows), default=0) or 1
+            def _a_share(v, bar=True, sysn=""):
+                if not _a_den:
+                    return "—"
+                _t = f"{v / _a_den * 100:.2f}%"
+                if not bar:
+                    return f"<b>{_t}</b>"
+                return (f"<div style='display:flex;align-items:center;gap:8px;justify-content:center'>"
+                        f"<span style='min-width:52px;text-align:right'>{_t}</span>"
+                        f"<span style='display:inline-block;width:70px;height:8px;border-radius:4px;background:#eef0f4'>"
+                        f"<span style='display:block;width:{v / _a_max * 70:.0f}px;height:8px;border-radius:4px;"
+                        f"background:{SYSTEM_COLORS.get(sysn, '#5f6b7a')}'></span></span></div>")   # 長條顏色＝該系統在圖表上的顏色
+            if _a_den:
+                st.caption(f"占比分母：{_a_cap} {_a_den:,.0f} kWh")
+            _a_df = pd.DataFrame([{
                 "系統":         r.get("系統別", ""),
                 "設備名稱":     r.get("設備名稱", ""),
                 "編號":         r.get("設備編號", ""),
                 "部門":         r.get("設備部門", ""),
                 "功率(kW)":    r.get("消耗功率(kW)", ""),
                 "年耗電(kWh)": f"{r['_kwh']:,.0f}",
+                _a_lbl:        _a_share(r["_kwh"], sysn=r.get("系統別", "")),
                 "重大性評分":  r["_sc"],
                 "管理者":       r.get("設備管理者", ""),
-            } for r in a_rows]), context="dash", max_height=420)
+            } for r in a_rows])
+            _a_sum = sum(r["_kwh"] for r in a_rows)
+            _a_df.loc[len(_a_df)] = ["", "", "", "", f"<b>A 級合計（{len(a_rows)} 台）</b>",
+                                     f"<b>{_a_sum:,.0f}</b>", _a_share(_a_sum, bar=False), "", ""]
+            centered_table(_a_df, context="dash", max_height=460)
 
     # ── 各項能源耗能占比（v3.10：改成「占比」「數據」兩張卡片，標題與上方一致）
 
