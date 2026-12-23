@@ -5098,7 +5098,34 @@ elif "設備盤查" in menu:
     kw_f  = st.session_state["kw_f_val"]
     seu_f = st.session_state["seu_f_val"]
     photo_f = st.session_state["photo_f_val"] if st.session_state["edit_mode"] else "全部"
+    # v3.10（D1）：資料缺漏卡片的篩選（None＝不篩）；和照片卡片互斥，一次只套用一張卡片；只在修改模式生效
+    _DATA_OPTIONS = ("缺功率", "缺運轉時數", "缺設備年份", "缺部門", "無正式編號", "編號重複")
+    if st.session_state.get("data_f_val") not in _DATA_OPTIONS:
+        st.session_state["data_f_val"] = None
+    data_f = st.session_state["data_f_val"] if st.session_state["edit_mode"] else None
     rows  = all_calc()
+
+    # v3.10（D1）：資料缺漏判斷（全部設備共用同一套規則）
+    def _blank_num(v):
+        try:
+            return float(v) == 0
+        except (TypeError, ValueError):
+            return not str(v or "").strip()
+    _id_norm = lambda r: " ".join(str(r.get("設備編號", "") or "").split()).upper()
+    _id_cnt = {}
+    for _r in rows:
+        _k = _id_norm(_r)
+        if _k and not _k.startswith("NOID_"):
+            _id_cnt[_k] = _id_cnt.get(_k, 0) + 1
+    _DATA_RULES = {
+        "缺功率":     lambda r: _blank_num(r.get("消耗功率(kW)")),
+        "缺運轉時數": lambda r: _blank_num(r.get("運轉時數(hr/年)")),
+        "缺設備年份": lambda r: _blank_num(r.get("設備年份")),
+        "缺部門":     lambda r: not str(r.get("設備部門", "") or "").strip(),
+        "無正式編號": lambda r: (not _id_norm(r)) or _id_norm(r).startswith("NOID_"),
+        # 只看編號：去掉頭尾空白、英文統一大寫後出現 2 次以上，每一台都列出（NOID_ 不算）
+        "編號重複":   lambda r: _id_cnt.get(_id_norm(r), 0) > 1,
+    }
 
     # 照片缺漏統計（不受上面篩選影響，永遠統計全部設備）＋缺漏清單＋可下載 CSV（僅修改模式）
     if st.session_state["edit_mode"]:
@@ -5127,7 +5154,35 @@ elif "設備盤查" in menu:
                 if _pc.button(f"{_pt}  \n**{_pn}**", key=f"photo_card_{_pv}", type="primary" if _on else "secondary",
                               use_container_width=True):
                     st.session_state["photo_f_val"] = "全部" if _on else _pv
+                    st.session_state["data_f_val"] = None        # D1：和資料卡片互斥
                     st.rerun()
+
+        # v3.10（D1）：資料缺漏 6 張卡片，操作方式與照片卡片相同（點一下篩選、再點一次取消），兩排互斥。
+        # 數字永遠統計全部設備；「編號重複」數字用紅色。只讀資料，不改任何欄位。
+        _dn = {k: sum(1 for r in rows if f(r)) for k, f in _DATA_RULES.items()}
+        st.markdown(f"<div style='font-size:13px;color:#64748b;margin:10px 0 4px'>🧾 資料缺漏（全部 {len(rows)} 台）"
+                    f"{'　｜　目前篩選：' + st.session_state['data_f_val'] + '（再點一次取消）' if st.session_state['data_f_val'] else ''}</div>",
+                    unsafe_allow_html=True)
+        st.markdown("""<style>
+        .st-key-data_cards div[data-testid="stButton"] button { min-height:72px; border-radius:10px; border:1px solid #e2e8f0;
+            background:#fff; justify-content:flex-start; padding:8px 12px; }
+        .st-key-data_cards div[data-testid="stButton"] button:hover { border-color:#378ADD; }
+        .st-key-data_cards div[data-testid="stButton"] button p { text-align:left; font-size:13px; color:#64748b; line-height:1.35; }
+        .st-key-data_cards div[data-testid="stButton"] button p strong { font-size:24px; color:#1a3a5c; font-weight:700; }
+        .st-key-data_cards div[data-testid="stButton"] button[kind="primary"] { border:2px solid #1a3a5c; background:#E6F1FB; }
+        .st-key-data_card_dup div[data-testid="stButton"] button p strong { color:#c0392b; }
+        </style>""", unsafe_allow_html=True)
+        _dkeys = {"缺功率": "kw", "缺運轉時數": "hr", "缺設備年份": "yr", "缺部門": "dept", "無正式編號": "noid", "編號重複": "dup"}
+        with st.container(key="data_cards"):
+            _dcs = st.columns(6)
+            for _dc, _dv in zip(_dcs, _DATA_OPTIONS):
+                _on = st.session_state["data_f_val"] == _dv
+                with _dc.container(key=f"data_card_{_dkeys[_dv]}"):
+                    if st.button(f"{_dv}  \n**{_dn[_dv]}**", key=f"data_btn_{_dkeys[_dv]}",
+                                 type="primary" if _on else "secondary", use_container_width=True):
+                        st.session_state["data_f_val"] = None if _on else _dv
+                        st.session_state["photo_f_val"] = "全部"   # 和照片卡片互斥
+                        st.rerun()
         _missing = [{
             "系統別": r.get("系統別",""), "設備名稱": r.get("設備名稱",""), "設備編號": r.get("設備編號",""),
             "設備部門": r.get("設備部門",""), "所在棟別": r.get("所在棟別",""),
@@ -5148,6 +5203,7 @@ elif "設備盤查" in menu:
         if photo_f == "缺銘牌照片":     return not n
         if photo_f == "外觀與銘牌皆缺": return (not a) and (not n)
         if photo_f == "照片齊全":       return a and n
+        if data_f:                      return _DATA_RULES[data_f](r)   # v3.10（D1）：資料缺漏卡片
         return True
 
     # 建立一次性的索引表（O(1) 查找）。原本 get_db_idx() 每叫一次就把整個資料庫
@@ -5352,6 +5408,13 @@ elif "設備盤查" in menu:
             st.session_state["equip_sys_selected"] = seu_f
         if st.session_state.get("equip_sys_selected") not in sys_rows:
             st.session_state["equip_sys_selected"] = next(iter(sys_rows))
+        # v3.10（D1）：照片或資料卡片篩選中，目前這個系統卻是 0 台時，自動切到第一個有符合設備的系統，
+        # 避免點了卡片只看到「沒有符合條件的設備」（例如「編號重複」全部在製程系統）
+        if (photo_f != "全部" or data_f) and seu_f not in SYSTEM_SHEETS \
+                and not sys_rows.get(st.session_state["equip_sys_selected"]):
+            _first = next((k for k, v in sys_rows.items() if v), None)
+            if _first:
+                st.session_state["equip_sys_selected"] = _first
 
         st.markdown(f"""
         <style>
