@@ -3769,6 +3769,51 @@ def all_calc():
 # 該系統是網頁表單登入，無法用網址帶帳密自動登入，所以按鈕只開啟網址，登入請用瀏覽器的儲存密碼。
 ENERGY_MGMT_URL = "http://192.168.1.32/ExePage.aspx"
 
+_HDR_DEFAULTS = {
+    "hdr_company": "永寬化學股份有限公司",
+    "hdr_system":  "重大能源使用設備 (SEUs) 網頁版管理系統",
+    "hdr_info":    "系統邊界：雲林縣斗六市榴南里\n樓地板面積：12,378.27 ㎡　｜　ISO 50001:2018",   # 資訊列可多行
+}
+
+def _hdr_texts(src=None):
+    """取得橫幅三行文字（src 給 dict 時用它，否則用目前的版面設定）；空白一律改回預設"""
+    src = st.session_state.get("fmt", {}) if src is None else src
+    return {k: (str(src.get(k) or "").strip() or v) for k, v in _HDR_DEFAULTS.items()}
+
+def _banner_html(t):
+    e = _html.escape
+    # 資訊列每一行（輸入框裡按 Enter）在橫幅換一行；空行略過（空行會讓 HTML 區塊斷掉）
+    _info_html = "<br>".join(e(ln.strip()) for ln in str(t["hdr_info"]).replace("\r\n", "\n").split("\n") if ln.strip())
+    return f"""
+<div style='background:#f8fafc;padding:16px 22px;border-radius:10px;
+            border-left:5px solid #1a3a5c;margin-bottom:18px'>
+  <h1 style='margin:0;color:#1a3a5c;font-size:22px'>{e(t["hdr_company"])}</h1>
+  <h3 style='margin:5px 0 0;color:#475569;font-size:14px;font-weight:normal'>
+    {e(t["hdr_system"])}
+  </h3>
+  <p style='margin:6px 0 0;color:#64748b;font-size:11px;line-height:1.6'>
+    {_info_html}
+  </p>
+</div>
+"""
+
+
+def _sidebar_info_html(t):
+    """側邊欄用：公司名稱＋可展開的系統資訊（<details> 由瀏覽器展開收合，不會讓頁面重跑）"""
+    e = _html.escape
+    # 側邊欄較窄：資訊列裡用「｜」隔開的項目也各自換行，避免折行折在奇怪的位置
+    _raw = str(t["hdr_info"]).replace("\r\n", "\n").replace("｜", "\n").replace("|", "\n")
+    _lines = [e(t["hdr_system"])] + [e(ln.strip()) for ln in _raw.split("\n") if ln.strip()]
+    return f"""
+<div style='border-top:1px solid rgba(255,255,255,.15);margin-top:2px;padding-top:10px;text-align:center'>
+  <div style='font-size:14px;font-weight:600;color:#fff'>{e(t["hdr_company"])}</div>
+</div>
+<details style='margin:8px 0 4px;border:1px solid rgba(255,255,255,.2);border-radius:8px;padding:6px 10px'>
+  <summary style='cursor:pointer;color:#c9d6e5;font-size:13px'>ℹ️ 系統資訊</summary>
+  <div style='color:#a8bdd4;font-size:12px;line-height:1.65;margin-top:6px'>{"<br>".join(_lines)}</div>
+</details>
+"""
+
 with st.sidebar:
     st.markdown("""
     <div style='text-align:center;padding:14px 0 10px'>
@@ -3777,6 +3822,7 @@ with st.sidebar:
       <div style='font-size:15px;font-weight:500;color:#94a3b8;margin-top:4px'>ISO 50001 能源管理平台</div>
     </div>
     """, unsafe_allow_html=True)
+    st.markdown(_sidebar_info_html(_hdr_texts()), unsafe_allow_html=True)   # v3.10（I2）
     st.divider()
 
     st.markdown("**🔐 系統權限**")
@@ -3890,35 +3936,8 @@ _draw_sidebar_status()
 # ─────────────────────────────────────────────────────────────────────────────
 # 三行文字可在「版面格式設定」頁編輯（存在 fmt：hdr_company／hdr_system／hdr_info），套用所有分頁；
 # 沒設定或清空時用預設文字。注意：資訊列只是文字，儀表板「廠區樓地板面積」數字用的是 FLOOR_AREA，不會連動。
-_HDR_DEFAULTS = {
-    "hdr_company": "永寬化學股份有限公司",
-    "hdr_system":  "重大能源使用設備 (SEUs) 網頁版管理系統",
-    "hdr_info":    "系統邊界：雲林縣斗六市榴南里\n樓地板面積：12,378.27 ㎡　｜　ISO 50001:2018",   # 資訊列可多行
-}
-
-def _hdr_texts(src=None):
-    """取得橫幅三行文字（src 給 dict 時用它，否則用目前的版面設定）；空白一律改回預設"""
-    src = st.session_state.get("fmt", {}) if src is None else src
-    return {k: (str(src.get(k) or "").strip() or v) for k, v in _HDR_DEFAULTS.items()}
-
-def _banner_html(t):
-    e = _html.escape
-    # 資訊列每一行（輸入框裡按 Enter）在橫幅換一行；空行略過（空行會讓 HTML 區塊斷掉）
-    _info_html = "<br>".join(e(ln.strip()) for ln in str(t["hdr_info"]).replace("\r\n", "\n").split("\n") if ln.strip())
-    return f"""
-<div style='background:#f8fafc;padding:16px 22px;border-radius:10px;
-            border-left:5px solid #1a3a5c;margin-bottom:18px'>
-  <h1 style='margin:0;color:#1a3a5c;font-size:22px'>{e(t["hdr_company"])}</h1>
-  <h3 style='margin:5px 0 0;color:#475569;font-size:14px;font-weight:normal'>
-    {e(t["hdr_system"])}
-  </h3>
-  <p style='margin:6px 0 0;color:#64748b;font-size:11px;line-height:1.6'>
-    {_info_html}
-  </p>
-</div>
-"""
-
-st.markdown(_banner_html(_hdr_texts()), unsafe_allow_html=True)
+# v3.10（I2）：頂部公司資訊卡拿掉（所有分頁內容往上移），改在側邊欄標題下方顯示公司名稱，
+# 其餘（系統名稱、資訊列）收在可展開的「ℹ️ 系統資訊」。文字一樣在「版面格式設定」頁編輯（hdr_* 設定）。
 
 # 啟動時雲端連不上（v3.7）：所有人都看得到的紅框＋「重新連線雲端」按鈕，不再只對管理員顯示文字提醒。
 # 畫面暫時顯示內建資料供瀏覽；重試成功就換成雲端資料，失敗就留在原狀並顯示原因。
@@ -7314,7 +7333,7 @@ elif "版面格式" in menu:
     fmt = st.session_state["fmt"]
 
     # ── 頂部標題橫幅（套用所有分頁）：按「儲存」才生效；預覽依輸入框即時更新
-    with st.expander("🏷️ 頂部標題橫幅（套用所有分頁）", expanded=True):
+    with st.expander("🏷️ 公司與系統資訊（顯示在側邊欄，套用所有分頁）", expanded=True):
         if _hm := st.session_state.pop("hdr_flash", None):
             st.success(_hm)
         _hcur = _hdr_texts(fmt)
@@ -7322,8 +7341,9 @@ elif "版面格式" in menu:
         _hin = {k: (st.text_area(_hlab[k] + "（每按一次 Enter 換一行）", value=_hcur[k], key=f"w_{k}", height=90)
                     if k == "hdr_info" else st.text_input(_hlab[k], value=_hcur[k], key=f"w_{k}"))
                 for k in _HDR_DEFAULTS}
-        st.caption("預覽")
-        st.markdown(_banner_html(_hdr_texts(_hin)), unsafe_allow_html=True)
+        st.caption("預覽（顯示在側邊欄標題下方；「ℹ️ 系統資訊」可點開）")
+        st.markdown(f"<div style='background:#1a3a5c;border-radius:10px;padding:10px 14px;max-width:320px'>"
+                    f"{_sidebar_info_html(_hdr_texts(_hin))}</div>", unsafe_allow_html=True)
         st.caption("資訊列只是文字；儀表板「廠區樓地板面積」的數字不會跟著改。")
         _hc1, _hc2, _ = st.columns([1, 1, 3])
         if _hc1.button("💾 儲存", key="hdr_save", type="primary", use_container_width=True):
@@ -7336,7 +7356,7 @@ elif "版面格式" in menu:
                 st.session_state.pop(f"w_{k}", None)
             save_layout(fmt)
             log_activity("編輯頂部標題橫幅", "；".join(f"{_hlab[k]}：{fmt.get(k, '（預設）')}" for k in _hlab))
-            st.session_state["hdr_flash"] = "✅ 已儲存，所有分頁的頂部標題已更新"
+            st.session_state["hdr_flash"] = "✅ 已儲存，側邊欄的公司與系統資訊已更新"
             st.rerun()
         if _hc2.button("↺ 恢復預設", key="hdr_reset", use_container_width=True):
             for k in _HDR_DEFAULTS:
