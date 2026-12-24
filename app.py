@@ -5498,31 +5498,35 @@ elif "設備盤查" in menu:
         _PS = PAGE_SIZE   # 每頁 20 台（與搜尋模式相同）
         _maxk = max((r["_kwh"] for r in sorted_sl), default=0)   # 長條以篩選後最大值為滿格，換頁比例不變
         _fk = f"{sn}_{_fb}_{_fd}"                                # 換篩選條件就從第 1 頁開始
-        total_pages = max(1, math.ceil(len(sorted_sl) / _PS))
-        page = narrow_page_with_confirm(f"{sn} 頁數", total_pages, f"page_{_fk}_val", f"page_{_fk}") if total_pages > 1 else 1
-        start = (page - 1) * _PS
-        if st.session_state.pop("_eq_scroll_to_tbl", False):
-            # Streamlit 重跑後會停在原本的捲動位置（頁面底部），用一小段 JS 把畫面捲到清單表格開頭
-            _js = ("""<script>
-            (function(){var n=0;var t=setInterval(function(){
-              var el=window.parent.document.querySelector('.st-key-eq_tbl');
-              if(el){el.scrollIntoView({block:'start'});
-                /* 往回捲一點，讓上方的頁碼與表頭不被 Streamlit 頂端列遮住 */
-                var m=window.parent.document.querySelector('[data-testid="stMain"]')||window.parent.document.scrollingElement;
-                if(m){m.scrollBy(0,-160);} clearInterval(t);}
-              if(++n>40){clearInterval(t);} },100);})();
-            </script>""")
-            try:      # 新版 Streamlit：st.html 可直接執行 JS（window.parent 在主頁面就是自己）
-                st.html(_js, unsafe_allow_javascript=True)
-            except TypeError:   # 舊版沒有這個參數時，退回 components.html（iframe 裡用 window.parent 操作主頁面）
-                import streamlit.components.v1 as _cv1
-                _cv1.html(_js, height=0)
-        _equipment_table_view(sorted_sl[start:start + _PS], start, f"{_fk}_{page}", max_kwh=_maxk)
-        if total_pages > 1:
-            # P2：表格下方再放一組換頁按鈕（和上方共用同一個頁碼，按哪一組都可以），看完不用捲回上面
-            _end = min(start + _PS, len(sorted_sl))
-            narrow_page_with_confirm(f"第 {start + 1}–{_end} 台，共 {len(sorted_sl)} 台", total_pages,
-                                     f"page_{_fk}_val", f"page_{_fk}_bottom", flag_key="_eq_scroll_to_tbl")  # 換頁後自動捲回表格開頭
+        # v3.10（E1）：整張設備清單（含上下換頁）包在可收合的區塊裡，標題寫系統與台數；預設展開，
+        # 收起來時只剩標題列，方便看上方卡片與篩選。展開後一樣每頁 20 台。
+        _eq_lbl = f"📋 設備清單（{sn} {len(sorted_sl)} 台）"
+        with st.expander(_eq_lbl, expanded=True):
+            total_pages = max(1, math.ceil(len(sorted_sl) / _PS))
+            page = narrow_page_with_confirm(f"{sn} 頁數", total_pages, f"page_{_fk}_val", f"page_{_fk}") if total_pages > 1 else 1
+            start = (page - 1) * _PS
+            if st.session_state.pop("_eq_scroll_to_tbl", False):
+                # Streamlit 重跑後會停在原本的捲動位置（頁面底部），用一小段 JS 把畫面捲到清單表格開頭
+                _js = ("""<script>
+                (function(){var n=0;var t=setInterval(function(){
+                  var el=window.parent.document.querySelector('.st-key-eq_tbl');
+                  if(el){el.scrollIntoView({block:'start'});
+                    /* 往回捲一點，讓上方的頁碼與表頭不被 Streamlit 頂端列遮住 */
+                    var m=window.parent.document.querySelector('[data-testid="stMain"]')||window.parent.document.scrollingElement;
+                    if(m){m.scrollBy(0,-160);} clearInterval(t);}
+                  if(++n>40){clearInterval(t);} },100);})();
+                </script>""")
+                try:      # 新版 Streamlit：st.html 可直接執行 JS（window.parent 在主頁面就是自己）
+                    st.html(_js, unsafe_allow_javascript=True)
+                except TypeError:   # 舊版沒有這個參數時，退回 components.html（iframe 裡用 window.parent 操作主頁面）
+                    import streamlit.components.v1 as _cv1
+                    _cv1.html(_js, height=0)
+            _equipment_table_view(sorted_sl[start:start + _PS], start, f"{_fk}_{page}", max_kwh=_maxk)
+            if total_pages > 1:
+                # P2：表格下方再放一組換頁按鈕（和上方共用同一個頁碼，按哪一組都可以），看完不用捲回上面
+                _end = min(start + _PS, len(sorted_sl))
+                narrow_page_with_confirm(f"第 {start + 1}–{_end} 台，共 {len(sorted_sl)} 台", total_pages,
+                                         f"page_{_fk}_val", f"page_{_fk}_bottom", flag_key="_eq_scroll_to_tbl")  # 換頁後自動捲回表格開頭
 
         st.divider()
         _csv_exclude = ("外觀照片","銘牌照片","銘牌照片2","_kwh","_sc","_seu",
